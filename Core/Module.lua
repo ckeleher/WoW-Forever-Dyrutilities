@@ -17,6 +17,7 @@ local DB = ns.DB
 
 ns.modules = {}       -- name -> module
 ns.moduleOrder = {}   -- registration order, which is TOC order, which is menu order
+ns.moduleCommands = {} -- "/dyru <word>" -> { module, word, help, run } (SPEC §5.5)
 
 local Module = {}
 Module.__index = Module
@@ -57,6 +58,22 @@ function ns:RegisterModule(name, def)
 
 	ns.modules[name] = module
 	ns.moduleOrder[#ns.moduleOrder + 1] = module
+
+	-- Module subcommands (SPEC §5.5). Clashes with core commands are checked by
+	-- Core.lua, which loads last.
+	if module.commands ~= nil then
+		assert(type(module.commands) == "table", "commands must be a table: " .. name)
+		for word, command in pairs(module.commands) do
+			assert(type(word) == "string" and word:match("^[%l%d]+$"),
+				"command words must be lowercase letters or digits: " .. tostring(word))
+			assert(type(command) == "table" and type(command.run) == "function",
+				"command needs a run function: " .. word)
+			local existing = ns.moduleCommands[word]
+			assert(existing == nil, "command '" .. word .. "' already belongs to "
+				.. (existing and existing.module.name or "?"))
+			ns.moduleCommands[word] = { module = module, word = word, help = command.help, run = command.run }
+		end
+	end
 	return module
 end
 

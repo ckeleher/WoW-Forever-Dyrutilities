@@ -202,6 +202,8 @@ local function newFrame(frameType, name, parent, template)
 	function frame:SetClampedToScreen() end
 	function frame:SetFrameStrata(s) self.strata = s end
 	function frame:SetFrameLevel() end
+	function frame:SetToplevel(v) self.toplevel = v end
+	function frame:Raise() log("Raise", self.name) end
 	function frame:EnableMouse() end
 	function frame:StartMoving() log("StartMoving", self.name) end
 	function frame:StopMovingOrSizing() end
@@ -238,6 +240,12 @@ local function newFrame(frameType, name, parent, template)
 		local was = self.shown
 		self.shown = true
 		if not was then self:Fire("OnShow") end
+	end
+	-- OnHide likewise, on a shown-to-hidden transition.
+	function frame:Hide()
+		local was = self.shown
+		self.shown = false
+		if was then self:Fire("OnHide") end
 	end
 	function frame:SetShown(v) if v then self:Show() else self:Hide() end end
 
@@ -312,7 +320,9 @@ function _G.date() return "2026-11-25 12:00:00" end
 function _G.InCombatLockdown() return stub.inCombat end
 function _G.ReloadUI() log("ReloadUI") end
 function _G.UnitHealth() return 100 end
-function _G.issecretvalue() return false end
+--- Values listed here are secret, as Forever's issecretvalue would say.
+stub.secretValues = {}
+function _G.issecretvalue(value) return stub.secretValues[value] == true end
 _G.WOW_PROJECT_MAINLINE = 1
 _G.WOW_PROJECT_CLASSIC = 2
 _G.WOW_PROJECT_CAMELOT = 18
@@ -459,5 +469,62 @@ _G.EventRegistry = {
 _G.SettingsPanel = newFrame("Frame", "SettingsPanel", nil, "")
 SettingsPanel.shown = false
 function _G.HideUIPanel(frame) log("HideUIPanel", frame); frame:Hide() end
+
+--------------------------------------------------------------------------------
+-- Equipped gear (Enchant Finder). Retail's shapes; NOT yet verified on Forever
+-- (/dyruprobe enchants).
+--------------------------------------------------------------------------------
+
+stub.slotIds = {
+	HeadSlot = 1, NeckSlot = 2, ShoulderSlot = 3, BackSlot = 15, ChestSlot = 5, WristSlot = 9,
+	HandsSlot = 10, LegsSlot = 7, FeetSlot = 8, MainHandSlot = 16, SecondaryHandSlot = 17,
+	RangedSlot = 18, Finger0Slot = 11, Finger1Slot = 12,
+}
+stub.equipped = {}      -- slot id -> { link, quality, equipLoc, classID, subclassID, icon }
+stub.playerLevel = 60
+stub.validEvents.PLAYER_EQUIPMENT_CHANGED = true
+stub.validEvents.PLAYER_LEVEL_UP = true
+
+--- An item link shaped as retail's, with `enchant` in the enchant field.
+function stub.itemLink(id, name, enchant)
+	return string.format("|cff0070dd|Hitem:%d:%s::::::::60:::::|h[%s]|h|r", id, enchant and tostring(enchant) or "", name)
+end
+
+function _G.GetInventorySlotInfo(name)
+	local id = stub.slotIds[name]
+	if not id then error("Invalid inventory slot in GetInventorySlotInfo", 2) end
+	return id, "Interface\\PaperDoll\\" .. name
+end
+function _G.GetInventoryItemLink(_, id) local item = stub.equipped[id]; return item and item.link end
+function _G.GetInventoryItemQuality(_, id) local item = stub.equipped[id]; return item and item.quality end
+function _G.GetInventoryItemTexture(_, id) local item = stub.equipped[id]; return item and item.icon end
+function _G.UnitLevel() return stub.playerLevel end
+
+function C_Item.GetItemInfoInstant(link)
+	for _, item in pairs(stub.equipped) do
+		if item.link == link then
+			return 0, "Armor", "Misc", item.equipLoc, item.icon or 134400, item.classID or 4, item.subclassID or 0
+		end
+	end
+	return nil
+end
+
+function GameTooltip:SetInventoryItem(unit, id) log("GameTooltip:SetInventoryItem", unit, id) end
+function GameTooltip:SetSpellByID(id) log("GameTooltip:SetSpellByID", id) end
+function GameTooltip:SetItemByID(id) log("GameTooltip:SetItemByID", id) end
+
+-- Spell and item lookups by ID. Names are "Spell <id>" / "Item <id>" unless
+-- listed; items in stub.uncachedItems answer nil, as an uncached item does.
+stub.spellNames = {}
+stub.uncachedItems = {}
+_G.C_Spell = {
+	GetSpellName = function(id) return stub.spellNames[id] or ("Spell " .. id) end,
+	GetSpellTexture = function(id) return 1000 + id end,
+}
+function C_Item.GetItemNameByID(id)
+	if stub.uncachedItems[id] then return nil end
+	return "Item " .. id
+end
+function C_Item.GetItemIconByID(id) return 2000 + id end
 
 return stub

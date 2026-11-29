@@ -868,6 +868,390 @@ suite("module: loot frame positions, Blizzard's loot code loading late", functio
 	_G.DyrutilitiesCharDB = savedDB
 end)
 
+--------------------------------------------------------------------------------
+-- Enchant Finder (SPEC F-2) and module subcommands (SPEC Â§5.5)
+--------------------------------------------------------------------------------
+
+local function loadWithEnchantFinder()
+	_G.DyrutilitiesCharDB = nil
+	stub.reset()
+	local real = {}
+	for _, path in ipairs(CORE) do loadFile(path)("Dyrutilities", real) end
+	loadFile("Modules/EnchantFinder/EnchantData.lua")("Dyrutilities", real)
+	loadFile("Modules/EnchantFinder/EnchantFinder.lua")("Dyrutilities", real)
+	loadFile("Modules/EnchantFinder/EnchantList.lua")("Dyrutilities", real)
+	for _, path in ipairs(UI) do loadFile(path)("Dyrutilities", real) end
+	stub.fire("ADDON_LOADED", "Dyrutilities")
+	return real
+end
+
+--- A set of gear covering each rule.
+local function equipTestGear()
+	local L = stub.itemLink
+	stub.equipped = {
+		[9]  = { link = L(101, "Rare Bracers"), quality = 3, equipLoc = "INVTYPE_WRIST" },              -- missing
+		[5]  = { link = L(102, "Rare Robe", 1891), quality = 3, equipLoc = "INVTYPE_CHEST" },           -- enchanted
+		[15] = { link = L(103, "Green Cloak"), quality = 2, equipLoc = "INVTYPE_CLOAK" },               -- below quality
+		[1]  = { link = L(104, "Rare Helm"), quality = 3, equipLoc = "INVTYPE_HEAD" },                  -- slot off
+		[16] = { link = L(105, "Epic Sword"), quality = 4, equipLoc = "INVTYPE_WEAPONMAINHAND", classID = 2, subclassID = 7 }, -- missing
+		[17] = { link = L(106, "Rare Orb", 3001), quality = 3, equipLoc = "INVTYPE_HOLDABLE" },         -- enchanted
+		[10] = { link = L(107, "Mystery Gloves") },                                                     -- quality unreadable: counted
+	}
+	stub.playerLevel = 60
+end
+
+local function missingKeys(result)
+	local keys = {}
+	for _, entry in ipairs(result.missing) do keys[#keys + 1] = entry.slot.key end
+	return table.concat(keys, ",")
+end
+
+suite("module: enchant finder", function()
+	local savedDB = _G.DyrutilitiesCharDB
+	local real = loadWithEnchantFinder()
+	local mod = real.modules.enchantfinder
+	check(mod ~= nil, "the module registers under its key")
+	eq(mod:IsWanted(), false, "and defaults to off")
+	eq(mod.db.minLevel, 50, "minimum level defaults to 50")
+	eq(mod.db.minQuality, 3, "minimum quality defaults to rare")
+	for _, key in ipairs({ "neck", "back", "chest", "wrist", "hands", "feet", "mainhand", "offhand" }) do
+		eq(mod.db["slot_" .. key], true, key .. " is counted by default")
+	end
+	for _, key in ipairs({ "head", "shoulder", "legs", "ranged" }) do
+		eq(mod.db["slot_" .. key], false, key .. " is not counted by default")
+	end
+	check((mod:IsAvailable()), "available where equipped items can be read")
+
+	-- The command while off (SPEC F-2.6, D-19).
+	stub.reset()
+	real:HandleSlash("enchantfinder")
+	check(stub.chatMatches("Enchant Finder is off"), "the command says the feature is off")
+	check(mod.window == nil, "and opens nothing")
+	stub.reset()
+	real:HandleSlash("help")
+	check(not stub.chatMatches("enchantfinder"), "help does not list it while off")
+
+	mod:SetWanted(true)
+	check(mod:IsRunning(), "turning it on starts it live")
+	stub.reset()
+	real:HandleSlash("help")
+	check(stub.chatMatches("/dyru enchantfinder"), "help lists it while on")
+
+	-- The scan.
+	equipTestGear()
+	stub.reset()
+	real:HandleSlash("ENCHANTFINDER")
+	check(mod.window and mod.window:IsShown(), "the command opens the window (case-insensitive)")
+	eq(stub.lastCall("Raise")[1], "DyrutilitiesEnchantFinder", "raised above the /dyru menu when opened")
+	eq(mod.window.toplevel, true, "and raised when clicked")
+	real.MainWindow:Show()
+	eq(stub.lastCall("Raise")[1], "DyrutilitiesMainWindow", "opening the menu raises it in turn")
+	real.MainWindow:Hide()
+	eq(missingKeys(mod.lastScan), "wrist,hands,mainhand", "missing: unenchanted, quality-filtered, enchantable slots only")
+	eq(mod.lastScan.counted, 5, "counted: wrist, chest, hands, main hand, off hand")
+	check(stub.findText("3|r items are missing"), "the window says how many")
+	check(mod.window.rows[1].itemLabel:GetText():find("Rare Bracers"), "and lists the item link")
+	eq(mod.window.rows[1].slotLabel:GetText(), "Wrist", "with the slot")
+	mod.window.rows[1]:Fire("OnEnter")
+	eq(stub.lastCall("GameTooltip:SetInventoryItem")[2], 9, "hovering a row shows the item's tooltip")
+
+	real:HandleSlash("enchantfinder")
+	check(not mod.window:IsShown(), "the command again closes it (SPEC F-2.7)")
+
+	-- Live refresh (SPEC F-2.13).
+	mod:ShowWindow()
+	stub.equipped[9].link = stub.itemLink(101, "Rare Bracers", 1883)
+	stub.fire("PLAYER_EQUIPMENT_CHANGED", 9, false)
+	stub.runTimers()
+	eq(missingKeys(mod.lastScan), "hands,mainhand", "enchanting an item refreshes the open window")
+	check(not mod.window.rows[3]:IsShown(), "and spare rows are hidden")
+
+	-- Settings change what counts.
+	mod:Set("slot_head", true)
+	eq(missingKeys(mod.lastScan), "head,hands,mainhand", "ticking a slot counts it, live")
+	mod:Set("minQuality", 4)
+	eq(missingKeys(mod.lastScan), "hands,mainhand", "raising the quality drops rare items; unreadable quality still counts")
+	mod:Set("minQuality", 3)
+	mod:Set("slot_head", false)
+
+	-- Level (SPEC F-2.5, F-2.11).
+	stub.playerLevel = 42
+	mod:RefreshWindow()
+	check(mod.lastScan.belowLevel, "below the minimum level nothing is checked")
+	eq(#mod.lastScan.missing, 0, "and nothing is listed")
+	check(stub.findText("you are level 42"), "and the window says why")
+	stub.playerLevel = 60
+	stub.secretValues[60] = true
+	mod:RefreshWindow()
+	eq(mod.lastScan.levelKnown, false, "a secret level is not used")
+	eq(missingKeys(mod.lastScan), "hands,mainhand", "and gear is checked anyway")
+	check(stub.findText("could not be read"), "and the window says so")
+	stub.secretValues[60] = nil
+
+	-- A secret link.
+	stub.secretValues[stub.equipped[16].link] = true
+	mod:RefreshWindow()
+	eq(missingKeys(mod.lastScan), "hands", "a secret link is not judged")
+	eq(mod.lastScan.unreadable[1].key, "mainhand", "but reported as unreadable")
+	stub.secretValues = {}
+
+	-- Off-hand and ranged rules.
+	stub.equipped[17].link = stub.itemLink(106, "Rare Orb")
+	mod:RefreshWindow()
+	check(missingKeys(mod.lastScan):find("offhand"), "an unenchanted held item counts (F-2.4, amended)")
+	stub.equipped[17].equipLoc = "INVTYPE_SHIELD"
+	mod:RefreshWindow()
+	check(missingKeys(mod.lastScan):find("offhand"), "a shield counts")
+	stub.equipped[16].subclassID = 20
+	mod:RefreshWindow()
+	check(not missingKeys(mod.lastScan):find("mainhand"), "a fishing pole does not (SPEC F-2.10)")
+	mod:Set("slot_ranged", true)
+	stub.equipped[18] = { link = stub.itemLink(108, "Wand"), quality = 3, equipLoc = "INVTYPE_RANGEDRIGHT", classID = 2, subclassID = 19 }
+	mod:RefreshWindow()
+	check(not missingKeys(mod.lastScan):find("ranged"), "a wand does not (SPEC F-2.9)")
+	stub.equipped[18].subclassID = 3
+	mod:RefreshWindow()
+	check(missingKeys(mod.lastScan):find("ranged"), "a gun does")
+	mod:Set("slot_ranged", false)
+
+	-- Nothing missing.
+	stub.equipped = { [5] = stub.equipped[5] }
+	mod:RefreshWindow()
+	check(stub.findText("Everything counted is enchanted"), "all enchanted says so")
+
+	-- The settings pane (SPEC F-2.14).
+	local panel = CreateFrame("Frame", nil, UIParent)
+	mod:BuildSettings(panel)
+	eq(mod.levelValue:GetText(), "50", "the level shows")
+	mod.levelPlus:Click()
+	eq(mod.db.minLevel, 51, "+ raises it")
+	eq(mod.levelValue:GetText(), "51", "and the label follows")
+	mod.levelMinus:Click(); mod.levelMinus:Click()
+	eq(mod.db.minLevel, 49, "- lowers it")
+	mod.db.minLevel = 1
+	mod.levelMinus:Click()
+	eq(mod.db.minLevel, 1, "and stops at 1")
+	mod.db.minLevel = 50
+	check(mod.qualityButton:GetText():find("Rare"), "the quality button shows Rare")
+	mod.qualityButton:Click()
+	eq(mod.db.minQuality, 4, "clicking cycles to Epic")
+	mod.qualityButton:Click(); mod.qualityButton:Click()
+	eq(mod.db.minQuality, 0, "and wraps from Legendary to Poor")
+	mod.db.minQuality = 3
+	mod.slotBoxes.legs:Click()
+	eq(mod.db.slot_legs, true, "a slot box saves")
+	mod.slotBoxes.legs:Click()
+	check(mod.slotBoxes.ranged ~= nil, "the ranged slot is offered where it exists")
+
+	-- Turning off.
+	mod:ShowWindow()
+	mod:SetWanted(false)
+	check(not mod.window:IsShown(), "turning it off closes the window")
+	stub.reset()
+	real:HandleSlash("enchantfinder")
+	check(stub.chatMatches("is off"), "and the command is refused again")
+
+	stub.equipped = {}
+	_G.DyrutilitiesCharDB = savedDB
+end)
+
+suite("module: enchant finder, enchant list", function()
+	local savedDB = _G.DyrutilitiesCharDB
+	local real = loadWithEnchantFinder()
+	local mod = real.modules.enchantfinder
+	local data = real.EnchantData
+
+	-- The data table is well-formed.
+	local slotKeys = {}
+	for _, slot in ipairs(mod.SLOTS) do slotKeys[slot.key] = true end
+	local bad = {}
+	for index, entry in ipairs(data) do
+		local targets = (entry.slot and 1 or 0) + (entry.slots and 1 or 0) + (entry.fits and 1 or 0)
+		local ok = (entry.spell or entry.item) and not (entry.spell and entry.item)
+			and type(entry.name) == "string" and targets == 1
+			and (not entry.spell or type(entry.skill) == "number")
+			and (not entry.item or type(entry.level) == "number")
+			and (not entry.slot or slotKeys[entry.slot])
+			and (not entry.fits or mod.FITS[entry.fits])
+		if entry.slots then for _, key in ipairs(entry.slots) do ok = ok and slotKeys[key] end end
+		if not ok then bad[#bad + 1] = tostring(entry.name or index) end
+	end
+	eq(table.concat(bad, ", "), "", "every data entry is well-formed")
+	check(#data >= 230, "the data holds Wowhead's list (" .. #data .. " entries)")
+
+	mod:SetWanted(true)
+	equipTestGear()
+	mod:ShowWindow()
+
+	-- Opening it from a row (F-2.16, F-2.21).
+	local wristRow = mod.window.rows[1]
+	eq(wristRow.slotId, 9, "the first row is the wrist")
+	wristRow.enchantsButton:Click()
+	local list = mod.listWindow
+	check(list and list:IsShown(), "the row's Enchants button opens the list")
+	eq(list.slotId, 9, "for that item")
+	eq(select(2, list:GetPoint()), mod.window, "beside the finder")
+	eq(stub.lastCall("Raise")[1], "DyrutilitiesEnchantList", "and on top")
+	check(stub.findText("Enchants: Wrist"), "titled with the slot")
+
+	local entries = mod.lastEnchantList
+	local wristSpells = 0
+	for _, entry in ipairs(data) do if entry.slot == "wrist" then wristSpells = wristSpells + 1 end end
+	eq(#entries, wristSpells, "every bracer enchant, nothing else")
+	local highest = 0
+	for _, entry in ipairs(entries) do highest = math.max(highest, entry.skill) end
+	eq(entries[1].skill, highest, "highest skill first")
+	local sorted = true
+	for i = 2, #entries do if entries[i].skill > entries[i - 1].skill then sorted = false end end
+	check(sorted, "ordered by Enchanting skill, high to low (F-2.19)")
+	eq(entries[#entries].spell, 7418, "lowest skill last")
+	local top = entries[1]
+	eq(list.headers[1].text:GetText(), "Enchanting", "under an Enchanting heading")
+	check(not list.headers[2] or not list.headers[2]:IsShown(), "and no other-sources heading for a wrist")
+	eq(list.rows[1].requirement:GetText(), "Enchanting " .. top.skill, "each row shows the skill")
+	eq(list.rows[1].name:GetText(), "Spell " .. top.spell, "and the client's name")
+	list.rows[1]:Fire("OnEnter")
+	eq(stub.lastCall("GameTooltip:SetSpellByID")[1], top.spell, "hovering shows the client's tooltip")
+
+	wristRow.enchantsButton:Click()
+	check(not list:IsShown(), "the same button again closes it")
+	wristRow.enchantsButton:Click()
+	mod.window.rows[3].enchantsButton:Click()
+	eq(list.slotId, 16, "another row's button switches it")
+	check(list:IsShown(), "without closing")
+
+	-- A one-handed sword: weapon enchants and a chain, nothing two-handed.
+	local function has(field, id)
+		for _, entry in ipairs(mod.lastEnchantList) do if entry[field] == id then return true end end
+		return false
+	end
+	check(has("spell", 20034), "Crusader fits a one-hander")
+	check(not has("spell", 20030), "2H Superior Impact does not")
+	check(has("item", 6041), "a weapon chain fits")
+	check(not has("item", 6043), "a counterweight does not")
+	local firstItem
+	for i, entry in ipairs(mod.lastEnchantList) do if entry.item then firstItem = firstItem or i end end
+	check(firstItem and not mod.lastEnchantList[firstItem - 1].item, "other sources come after Enchanting")
+	eq(list.headers[2].text:GetText(), "Other sources", "under their own heading")
+
+	stub.equipped[16].equipLoc = "INVTYPE_2HWEAPON"
+	stub.equipped[16].subclassID = 8
+	mod:ShowEnchantList(16)
+	check(has("spell", 20030) and has("spell", 20034), "a two-hander takes both 2H and weapon enchants")
+	check(has("item", 6043), "and a counterweight")
+	stub.equipped[16].subclassID = 10
+	mod:ShowEnchantList(16)
+	check(not has("item", 6043), "but not a staff")
+
+	-- Off hand: shield vs held.
+	stub.equipped[17].link = stub.itemLink(106, "Rare Orb")
+	mod:ShowEnchantList(17)
+	check(has("spell", 1219579), "a held item takes Off-Hand enchants")
+	check(not has("spell", 20017), "not shield enchants")
+	stub.equipped[17].equipLoc = "INVTYPE_SHIELD"
+	mod:ShowEnchantList(17)
+	check(has("spell", 20017) and has("item", 12645), "a shield takes shield enchants and spikes")
+	check(not has("spell", 1219579), "not Off-Hand ones")
+
+	-- Head: arcanums; raid idols hidden until asked (F-2.20).
+	mod:ShowEnchantList(1)
+	check(has("item", 18329), "arcanums fit the head")
+	check(not has("item", 19782), "raid idols are hidden by default")
+	list.raidBox:Click()
+	eq(mod.db.showRaid, true, "the raid box saves")
+	check(has("item", 19782), "and shows them")
+	check(stub.findText("Zul'Gurub"), "labelled with their raid")
+	list.raidBox:Click()
+
+	-- Names: the client's, else Wowhead's.
+	stub.uncachedItems[18330] = true
+	mod:RefreshEnchantList()
+	local names = {}
+	for _, row in ipairs(list.rows) do if row:IsShown() then names[row.name:GetText()] = true end end
+	check(names["Arcanum of Focus"], "an uncached item falls back to Wowhead's name")
+	check(names["Lesser Arcanum of Voracity (Strength)"], "the look-alike Voracity arcanums keep their stat")
+	check(names["Item 18329"], "otherwise the client's name")
+	stub.uncachedItems = {}
+
+	-- Neck and ranged.
+	stub.equipped[2] = { link = stub.itemLink(110, "Rare Choker"), quality = 3, equipLoc = "INVTYPE_NECK" }
+	mod:ShowEnchantList(2)
+	check(has("spell", 1249059), "a necklace takes Necklace enchants")
+	stub.equipped[18] = { link = stub.itemLink(108, "Gun"), quality = 3, equipLoc = "INVTYPE_RANGEDRIGHT", classID = 2, subclassID = 3 }
+	mod:ShowEnchantList(18)
+	check(has("item", 279272), "a gun takes scopes")
+	stub.equipped[18].subclassID = 19
+	mod:ShowEnchantList(18)
+	eq(#mod.lastEnchantList, 0, "a wand takes nothing")
+	check(stub.findText("no known enchant fits"), "and says so")
+
+	-- It follows the item, and the finder.
+	stub.equipped[18] = nil
+	stub.fire("PLAYER_EQUIPMENT_CHANGED", 18, true)
+	stub.runTimers()
+	check(not list:IsShown(), "taking the item off closes its list")
+	mod:ShowEnchantList(9)
+	mod.window.closeButton:Click()
+	check(not list:IsShown(), "closing the finder closes the list")
+	mod:ShowWindow(); mod:ShowEnchantList(9)
+	mod:SetWanted(false)
+	check(not list:IsShown(), "turning the feature off closes it")
+
+	stub.equipped = {}
+	_G.DyrutilitiesCharDB = savedDB
+end)
+
+suite("module: enchant finder, edge cases", function()
+	local savedDB = _G.DyrutilitiesCharDB
+	local real = loadWithEnchantFinder()
+	local C = real.Compat
+	eq(C.ParseEnchantId(stub.itemLink(1, "x")), 0, "an empty enchant field is 0")
+	eq(C.ParseEnchantId(stub.itemLink(1, "x", 2564)), 2564, "a set one is read")
+	eq(C.ParseEnchantId("|Hitem:1:0:0|h[x]|h"), 0, "an explicit 0 is 0")
+	eq(C.ParseEnchantId("|Hspell:1|h"), nil, "a non-item link is nil")
+
+	-- A client without a ranged slot.
+	stub.slotIds.RangedSlot = nil
+	local slots = real.modules.enchantfinder:AvailableSlots()
+	local hasRanged = false
+	for _, slot in ipairs(slots) do if slot.key == "ranged" then hasRanged = true end end
+	eq(hasRanged, false, "no ranged slot on the client hides it from settings")
+	stub.slotIds.RangedSlot = 18
+
+	-- A module command that clashes with a core command fails at load.
+	local clash = {}
+	for _, path in ipairs(CORE) do loadFile(path)("Dyrutilities", clash) end
+	clash:RegisterModule("clashing", { commands = { reset = { run = function() end } } })
+	local ok, err = pcall(function()
+		for _, path in ipairs(UI) do loadFile(path)("Dyrutilities", clash) end
+	end)
+	eq(ok, false, "a module command named like a core command is refused")
+	check(tostring(err):find("core command"), "and says why")
+	local dup = {}
+	for _, path in ipairs(CORE) do loadFile(path)("Dyrutilities", dup) end
+	dup:RegisterModule("one", { commands = { thing = { run = function() end } } })
+	local okDup = pcall(dup.RegisterModule, dup, "two", { commands = { thing = { run = function() end } } })
+	eq(okDup, false, "two modules cannot share a command")
+
+	_G.DyrutilitiesCharDB = savedDB
+end)
+
+suite("probe: enchants", function()
+	local probe = SlashCmdList.DYRUTILITIESPROBE
+	stub.reset()
+	stub.equipped = { [9] = { link = stub.itemLink(101, "Rare Bracers", 1883), quality = 3, equipLoc = "INVTYPE_WRIST" } }
+	probe("enchants")
+	local record = DyrutilitiesProbeDB.enchants
+	check(record ~= nil, "the probe saves a record")
+	local wrist
+	for _, entry in ipairs(record.slots) do if entry.slotName == "WristSlot" then wrist = entry end end
+	eq(wrist.enchantField, "1883", "it reads the enchant field")
+	eq(wrist.equipLoc, "INVTYPE_WRIST", "and the equip location")
+	check(record.level.value == 60 and record.level.secret == false, "and the level and its secrecy")
+	check(stub.chatMatches("enchant field"), "and prints it")
+	stub.equipped = {}
+end)
+
 suite("probe: load timing", function()
 	local probe = SlashCmdList.DYRUTILITIESPROBE
 	stub.reset()

@@ -48,6 +48,7 @@ were chosen to keep moving and are open to change. Confirm or overturn them.
 | D-16 | Escape key | Closes the menu window (registered in `UISpecialFrames`) | **Claude default** | 25 Nov 2026 |
 | D-17 | TOC file name | Plain `Dyrutilities.toc`, not `Dyrutilities_Forever.toc`. With one client there is nothing to select between | **Claude default** | 25 Nov 2026 |
 | D-18 | Module documentation | Each module lives in its own directory `Modules/<Name>/` with a `README.md` explaining it functionally and technically (§5.4). Enforced by `Tests/run_tests.py` | User | 26 Nov 2026 |
+| D-19 | Module slash subcommands | A module may declare `/dyru <word>` subcommands (§5.5). One works only while its module is running; otherwise it says the feature is off. `/dyru help` lists a module's commands only while it is running | User | 27 Nov 2026 |
 
 ---
 
@@ -205,6 +206,24 @@ The README is updated in the same change as any change to the module's
 behaviour or internals. `Tests/run_tests.py` fails when a module directory or
 a TOC-listed module file lacks a README, or the README lacks either section.
 
+### 5.5 Module subcommands (D-19)
+
+```lua
+ns:RegisterModule("enchantfinder", {
+    ...
+    commands = {
+        enchantfinder = { help = "list gear missing an enchant", run = function(self, rest) end },
+    },
+})
+```
+
+- The word is lowercase and must not clash with a core command (§6.3) or
+  another module's; a clash fails loudly at load.
+- While the module is **not running**, the command runs nothing and prints
+  "<Title> is off. Turn it on in /dyru."
+- `/dyru help` lists the module's commands after the core ones, only while
+  the module is running.
+
 ---
 
 ## 6. The primary menu
@@ -245,6 +264,7 @@ a TOC-listed module file lacks a README, or the README lacks either section.
 | `/dyru compat` | What `Compat` detected on this client |
 | `/dyru errors [reset]` | Errors recorded this session; `reset` re-arms anything switched off |
 | `/dyru debug` | Toggle verbose logging |
+| `/dyru <module command>` | A running module's own command (§5.5), e.g. `/dyru enchantfinder` |
 | anything else | Prints help. It never falls through to a default action |
 
 ---
@@ -292,6 +312,7 @@ addon fails to load.
 | `/dyruprobe ns <Namespace>` | Every member of a namespace table, e.g. `C_AddOns` |
 | `/dyruprobe lootframes [move \| managed \| simulate \| alertanchor \| watch \| timing]` | Loot roll and alert frames (§11): which exist, their anchors, parents, protection and layout-manager flags. `move`: temporarily moves them, shows a preview alert, reports whether Blizzard re-anchors them, restores them. `managed`: the bottom managed stack and what anchors to the roll container. `simulate`: shows the empty roll container to see how the stack lays it out. `alertanchor`: tests `AlertFrame:SetBaseAnchorFrame`. `watch`: records where real roll frames appear. `timing`: when Blizzard's loot roll code appeared during this load |
 | `/dyruprobe editmode [watch]` | Can an addon take part in Edit Mode? `Enum.EditModeSystem`, `C_EditMode`, the manager frame's API and registered systems. `watch` reports Edit Mode enter/exit callbacks and shows a test overlay while Edit Mode is open |
+| `/dyruprobe enchants` | Equipped gear (§11, F-2): each slot's ID, raw item link, the link's enchant field, quality, equip location and item class, each checked for secrecy; the player's level and its secrecy; the ranged slot's existence; the events and tooltip method the feature needs; whether a sample of the enchant spell and item IDs (from Wowhead's Forever data) resolve to names. Saved to `DyrutilitiesProbeDB.enchants` |
 | `/dyruprobe dump` | Re-print the last survey |
 
 Every new feature that leans on an unverified API adds a probe subcommand
@@ -373,3 +394,35 @@ and alert frames" and "Edit Mode"):**
 | F-1.7 | The handles' checkboxes start | Unticked, so opening Edit Mode shows only the panel until the player asks | Claude default, to confirm |
 | F-1.8 | How the roll prompts are moved | **Re-anchor the prompts** (`GroupLootFrame1`–`4`) to our anchor after each Blizzard layout, leaving the container in the stack. Accepted side effect: the stack keeps the rolls' slot while a roll is up | User |
 | F-1.9 | Spacing between stacked prompts | 4 px (Blizzard's is unmeasured) | Claude default, to confirm |
+
+### F-2 Enchant Finder (in development, 27 Nov 2026)
+
+Module: `Modules/EnchantFinder/` (see its README). Rests on
+`/dyruprobe enchants`, **not yet run in game**.
+
+Find the player's own equipped gear that could carry an enchant but has none.
+
+| # | Decision | Outcome | By |
+|---|---|---|---|
+| F-2.1 | What it is | Flag missing enchants on the player's **own** gear. No profession, reagent or tooltip features | User |
+| F-2.2 | Where it shows | **Not** on the character panel. A module command, `/dyru enchantfinder`, opens a small popup window listing the unenchanted slots | User |
+| F-2.3 | Which slots count | A checkbox per slot. On by default: back, chest, wrist, hands, feet, main hand, off hand. Off by default: head, shoulder, legs, ranged | User 
+| F-2.3a | Neck slot | Forever has Necklace enchants (Wowhead, 28 Nov 2026), so neck is added as a slot, **on** by default like Enchanting's other slots | Claude default, to confirm |
+| F-2.4 | Off hand | Counts only a shield or an off-hand weapon, never a held-in-off-hand item (which cannot be enchanted). **Amended 28 Nov 2026:** Forever has Off-Hand enchants for held items (Wowhead), so held-in-off-hand items count too | User (with F-2.3); amended on evidence |
+| F-2.5 | Levelling filter | Two settings: minimum character level, default **60**, **changed to 50 on 28 Nov 2026** (pre-raid best-in-slot items can be slightly lower level), and minimum item quality, default **Rare** (blue) | User |
+| F-2.6 | The command while the feature is off | Prints that it is off (D-19) | User |
+| F-2.7 | The command while the window is open | Closes it (a toggle, like `/dyru`) | Claude default, to confirm |
+| F-2.8 | Empty slots | Not listed: there is nothing to enchant | Claude default, to confirm |
+| F-2.9 | Ranged slot | Counts bows, guns and crossbows (scopes); never wands or thrown. Hidden from settings if the client has no ranged slot | Claude default, to confirm |
+| F-2.10 | Main hand | Every weapon except fishing poles | Claude default, to confirm |
+| F-2.11 | Level unreadable (secret or absent) | Check anyway, and say the level could not be read | Claude default, to confirm |
+| F-2.12 | Item quality unreadable | Count the item (better a false flag than a missed one) | Claude default, to confirm |
+| F-2.13 | Live updates | While the window is open it refreshes when equipment changes | Claude default, to confirm |
+| F-2.14 | Settings controls | Level: − / + buttons (1 to 100). Quality: a button that cycles Poor → Legendary. An "Open Enchant Finder" button | Claude default, to confirm |
+| F-2.15 | How an enchant is detected | The enchant field of the item link (`item:<id>:<enchantId>:…`) is non-zero. Permanent enchants only; temporary ones (oils, poisons) are ignored | Claude default. The user accepted it as correct for now on 28 Nov 2026; an enchanted item's link is still unmeasured |
+| F-2.16 | Enchant list per item | Each row in the finder has an **Enchants** button. It opens one shared window, "Enchants for <item>", listing every enchant that fits that item | User |
+| F-2.17 | Where the list comes from | A table in the addon of Wowhead's Forever data (28 Nov 2026): spell IDs for Enchanting, item IDs for everything else, with slot, required skill and source. **Names and effect text come from the game client** (hover tooltip). The table keeps an English name as a fallback | User |
+| F-2.18 | Which enchants | Enchanting, plus other sources: armor kits, scopes, Blacksmithing attachments, arcanums, Argent Dawn mantles, and the raid shoulder, head and leg enchants (ZG, AQ20, Naxxramas). Forever's enchant "vellum" scroll items are left out (no listed source yet), and so are quest-only items such as Arcanum of Binding | User (scope); Claude (exclusions), to confirm |
+| F-2.19 | Order | Enchanting first, by required skill, then the other sources by required level, both high to low (changed from low to high on 28 Nov 2026 at the user's request). The list goes through a filter-and-sort pipeline (`M.enchantFilters`, `M.SortEnchants`) so smarter, character-aware filtering can be added later without reshaping the data | User (order); Claude (pipeline) |
+| F-2.20 | Raid content | Forever's raids aren't released yet. Raid-sourced entries are tagged, and hidden unless "Show raid enchants" is ticked in the enchant window (unticked by default) | Claude default, to confirm |
+| F-2.21 | Window behaviour | One shared window, placed beside the finder. Clicking another row's button switches it to that item; clicking the same one again closes it. It scrolls with the mouse wheel and closes with the finder | User (shared window); Claude (details) |

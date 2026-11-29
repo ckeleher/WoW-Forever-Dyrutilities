@@ -38,6 +38,10 @@
 --                              the manager frame's API, registered frames
 --   /dyruprobe editmode watch  report Edit Mode enter/exit and show a draggable
 --                              test box while it is open (hooks last until /reload)
+--   /dyruprobe enchants        equipped gear, for Enchant Finder (SPEC F-2):
+--                              each slot's ID, raw link, enchant field, quality,
+--                              equip location and class, all secrecy-checked;
+--                              the player's level. Saved to DyrutilitiesProbeDB.enchants
 --   /dyruprobe dump            re-print the last survey's verdicts
 --
 -- Adding a probe: a local function, a line in the dispatcher at the bottom, a
@@ -1130,6 +1134,151 @@ local function editModeProbe(arg)
 	end
 end
 
+--------------------------------------------------------------------------------
+-- Equipped gear (SPEC F-2, Enchant Finder)
+--
+-- Wear at least one enchanted and one unenchanted item, a shield or off-hand
+-- item if you have one, then run it. Out of combat, and once in combat if
+-- you can, since secrecy may differ.
+--------------------------------------------------------------------------------
+
+local ENCHANT_SLOTS = {
+	"HeadSlot", "NeckSlot", "ShoulderSlot", "BackSlot", "ChestSlot", "WristSlot", "HandsSlot",
+	"LegsSlot", "FeetSlot", "MainHandSlot", "SecondaryHandSlot", "RangedSlot",
+	"Finger0Slot", "Finger1Slot",
+}
+
+--- A link with its pipes doubled, so chat prints it raw instead of as a link.
+local function rawLink(link)
+	if type(link) ~= "string" then return show(link) end
+	return (link:gsub("|", "||"))
+end
+
+local function enchantField(link)
+	if type(link) ~= "string" then return nil end
+	local fields = link:match("item:([%-%d:]*)")
+	if not fields then return nil end
+	local _, enchant = fields:match("^(%-?%d*):(%-?%d*)")
+	return enchant
+end
+
+local function call(fn, ...)
+	if type(fn) ~= "function" then return false, "(absent)" end
+	return pcall(fn, ...)
+end
+
+local function enchantsProbe()
+	header("Equipped gear (Enchant Finder)")
+	local record = { timestamp = date("%Y-%m-%d %H:%M:%S"), slots = {} }
+	record.inCombat = type(InCombatLockdown) == "function" and InCombatLockdown() and true or false
+
+	record.api = {}
+	for _, path in ipairs({ "GetInventorySlotInfo", "GetInventoryItemLink", "GetInventoryItemQuality",
+		"GetInventoryItemTexture", "GetInventoryItemID", "C_Item.GetItemInfoInstant", "GetItemInfoInstant",
+		"C_Item.GetItemInfo", "UnitLevel", "GetMaxPlayerLevel", "GetMaxLevelForPlayerExpansion",
+		"GameTooltip.SetInventoryItem", "ITEM_QUALITY_COLORS", "INVSLOT_RANGED",
+		"Enum.ItemClass", "Enum.ItemWeaponSubclass", "C_TooltipInfo.GetInventoryItem",
+		"C_Spell.GetSpellName", "C_Spell.GetSpellTexture", "C_Item.GetItemNameByID", "C_Item.GetItemIconByID",
+		"GameTooltip.SetSpellByID", "GameTooltip.SetItemByID" }) do
+		record.api[path] = exists(path)
+		out(path, yn(record.api[path]))
+	end
+
+	record.events = {}
+	for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "UNIT_INVENTORY_CHANGED" }) do
+		record.events[event] = eventExists(event)
+		out("event", event, yn(record.events[event]))
+	end
+
+	local okLevel, level = call(UnitLevel, "player")
+	record.level = { ok = okLevel, secret = isSecret(level), value = (not isSecret(level)) and level or nil }
+	out("UnitLevel(\"player\"):", okLevel and show(level) or tostring(level), "secret:", yn(isSecret(level)))
+	local okMax, maxLevel = call(GetMaxPlayerLevel)
+	record.maxLevel = okMax and not isSecret(maxLevel) and maxLevel or nil
+	out("GetMaxPlayerLevel():", okMax and show(maxLevel) or tostring(maxLevel))
+
+	local weapon = Enum and Enum.ItemWeaponSubclass
+	if type(weapon) == "table" then
+		record.weaponSubclass = { Wand = weapon.Wand, Fishingpole = weapon.Fishingpole, Bows = weapon.Bows }
+		out("Enum.ItemWeaponSubclass Wand / Fishingpole:", show(weapon.Wand), show(weapon.Fishingpole))
+	end
+	if type(Enum) == "table" and type(Enum.ItemClass) == "table" then
+		record.weaponClass = Enum.ItemClass.Weapon
+		out("Enum.ItemClass.Weapon:", show(Enum.ItemClass.Weapon))
+	end
+
+	local getInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+	for _, slotName in ipairs(ENCHANT_SLOTS) do
+		local entry = { slotName = slotName }
+		record.slots[#record.slots + 1] = entry
+		local okId, id = call(GetInventorySlotInfo, slotName)
+		entry.idOk, entry.id, entry.idSecret = okId, (okId and not isSecret(id)) and id or nil, isSecret(id)
+		if not okId or type(id) ~= "number" then
+			entry.error = tostring(id)
+			out(slotName, "|cffff5555no slot|r", tostring(id))
+		else
+			local okLink, link = call(GetInventoryItemLink, "player", id)
+			entry.linkSecret = isSecret(link)
+			if entry.linkSecret then
+				out(slotName, "#" .. id, "link |cffff5555<secret>|r")
+			elseif not okLink or link == nil then
+				entry.empty = true
+				out(slotName, "#" .. id, "|cff808080empty|r")
+			else
+				entry.link = rawLink(link)
+				entry.enchantField = enchantField(link)
+				local okQ, quality = call(GetInventoryItemQuality, "player", id)
+				entry.qualitySecret = isSecret(quality)
+				entry.quality = okQ and not entry.qualitySecret and quality or nil
+				local okI, _, _, _, equipLoc, _, classID, subclassID = call(getInstant, link)
+				entry.instantOk = okI
+				entry.equipLocSecret = isSecret(equipLoc)
+				entry.equipLoc = okI and not isSecret(equipLoc) and equipLoc or nil
+				entry.classID = okI and not isSecret(classID) and classID or nil
+				entry.subclassID = okI and not isSecret(subclassID) and subclassID or nil
+				out(slotName, "#" .. id, "enchant field:", "|cffffcc00" .. tostring(entry.enchantField) .. "|r",
+					"quality:", entry.qualitySecret and "<secret>" or show(entry.quality),
+					"equipLoc:", entry.equipLocSecret and "<secret>" or show(entry.equipLoc),
+					"class:", show(entry.classID) .. "/" .. show(entry.subclassID))
+				out("   ", link, "raw:", entry.link)
+			end
+		end
+	end
+
+	-- A sample of Enchant Finder's data (EnchantData.lua): do the IDs from
+	-- Wowhead's Forever database resolve on this client? Items may be uncached
+	-- on first ask: run it twice if they come back nil.
+	record.ids = {}
+	local samples = {
+		{ "spell", 1248805, "Enchant Weapon - Revelation (Forever-new)" },
+		{ "spell", 13931, "Enchant Bracer - Deflection" },
+		{ "spell", 20034, "Enchant Weapon - Crusader" },
+		{ "spell", 1249059, "Enchant Necklace - Agility (Forever-new)" },
+		{ "spell", 1219579, "Enchant Off-Hand - Wisdom" },
+		{ "item", 18329, "Arcanum of Rapidity" },
+		{ "item", 252436, "Mystic Medium Armor Kit (Forever-new)" },
+		{ "item", 279272, "SAF-T Ultra Precision Scope (Forever-new)" },
+		{ "item", 18169, "Flame Mantle of the Dawn" },
+	}
+	for _, sample in ipairs(samples) do
+		local kind, id, expected = sample[1], sample[2], sample[3]
+		local ok, name
+		if kind == "spell" then
+			ok, name = call(C_Spell and C_Spell.GetSpellName or GetSpellInfo, id)
+		else
+			ok, name = call(C_Item and C_Item.GetItemNameByID, id)
+		end
+		local secret = isSecret(name)
+		record.ids[#record.ids + 1] = { kind = kind, id = id, ok = ok, secret = secret,
+			name = (ok and not secret) and name or nil, expected = expected }
+		out(kind, id, "->", secret and "<secret>" or show(name), "|cff808080(Wowhead: " .. expected .. ")|r")
+	end
+
+	DyrutilitiesProbeDB.enchants = record
+	out("Saved to DyrutilitiesProbeDB.enchants; /reload to write it to disk.")
+	out("Check by eye: is the enchant field non-zero exactly on the items you know are enchanted?")
+end
+
 local function dump()
 	local record = DyrutilitiesProbeDB.survey
 	if not record then
@@ -1146,7 +1295,7 @@ end
 
 local function usage()
 	out("Usage: |cffffcc00/dyruprobe|r [survey | settings | compartment | globals <pattern> | ns <Name> | "
-		.. "lootframes [move] | editmode [watch] | dump]")
+		.. "lootframes [move] | editmode [watch] | enchants | dump]")
 end
 
 SLASH_DYRUTILITIESPROBE1 = "/dyruprobe"
@@ -1170,6 +1319,8 @@ SlashCmdList["DYRUTILITIESPROBE"] = function(input)
 		lootFramesProbe(rest)
 	elseif cmd == "editmode" then
 		editModeProbe(rest)
+	elseif cmd == "enchants" then
+		enchantsProbe()
 	elseif cmd == "dump" then
 		dump()
 	else

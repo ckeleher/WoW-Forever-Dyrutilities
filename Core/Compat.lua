@@ -446,6 +446,178 @@ function Compat.AnchorAtLootRollDefault(frame)
 end
 
 --------------------------------------------------------------------------------
+-- Equipped gear (SPEC F-2, Enchant Finder)
+--
+-- UNVERIFIED on Forever: `/dyruprobe enchants` measures every call here. Each
+-- read is checked for secrecy, and a secret is reported as such rather than
+-- used: the player's own health is secret even out of combat (COMPAT_FINDINGS),
+-- so nothing about unit or item data is assumed readable.
+--------------------------------------------------------------------------------
+
+-- Retail's slot numbers, used only if GetInventorySlotInfo is missing.
+local FALLBACK_SLOT_IDS = {
+	HeadSlot = 1, ShoulderSlot = 3, BackSlot = 15, ChestSlot = 5, WristSlot = 9,
+	HandsSlot = 10, LegsSlot = 7, FeetSlot = 8, MainHandSlot = 16, SecondaryHandSlot = 17,
+	RangedSlot = 18,
+}
+
+--- The inventory slot number for a slot name such as "WristSlot", or nil if
+-- this client has no such slot.
+function Compat.GetInventorySlotId(slotName)
+	if type(_G.GetInventorySlotInfo) == "function" then
+		-- Trusted when present: an error or a non-number means no such slot
+		-- (retail removed the ranged slot; whether Forever has it is unmeasured).
+		local ok, id = pcall(_G.GetInventorySlotInfo, slotName)
+		if ok and type(id) == "number" and not Compat.IsSecret(id) then return id end
+		return nil
+	end
+	return FALLBACK_SLOT_IDS[slotName]
+end
+
+--- The player's level, or nil if it cannot be read (absent or secret).
+function Compat.GetPlayerLevel()
+	if type(_G.UnitLevel) ~= "function" then return nil end
+	local ok, level = pcall(_G.UnitLevel, "player")
+	if not ok or Compat.IsSecret(level) or type(level) ~= "number" then return nil end
+	return level
+end
+
+--- The enchant ID in an item link's enchant field: 0 when there is none, nil
+-- when the link is not an item link.
+function Compat.ParseEnchantId(link)
+	if type(link) ~= "string" then return nil end
+	local fields = link:match("item:([%-%d:]*)")
+	if not fields then return nil end
+	local _, enchant = fields:match("^(%-?%d*):(%-?%d*)")
+	return tonumber(enchant) or 0
+end
+
+local function instantInfo(link)
+	local getter = (_G.C_Item and _G.C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+	if type(getter) ~= "function" then return nil end
+	local ok, _, _, _, equipLoc, icon, classID, subclassID = pcall(getter, link)
+	if not ok then return nil end
+	if Compat.IsSecret(equipLoc) or Compat.IsSecret(classID) or Compat.IsSecret(subclassID) then
+		return nil
+	end
+	return equipLoc, icon, classID, subclassID
+end
+
+--- What is equipped in `slotId`.
+-- @return nil when the slot is empty; otherwise a table:
+--   secret = true          the link could not be read (nothing else is set)
+--   link, enchantId        enchantId 0 = no permanent enchant
+--   quality                Enum.ItemQuality number, or nil if unreadable
+--   equipLoc, classID, subclassID, icon   nil where unreadable
+function Compat.GetEquippedItem(slotId)
+	if type(_G.GetInventoryItemLink) ~= "function" then return nil end
+	local ok, link = pcall(_G.GetInventoryItemLink, "player", slotId)
+	if not ok then return nil end
+	if Compat.IsSecret(link) then return { secret = true } end
+	if type(link) ~= "string" then return nil end
+
+	local item = { link = link, enchantId = Compat.ParseEnchantId(link) or 0 }
+
+	if type(_G.GetInventoryItemQuality) == "function" then
+		local okQ, quality = pcall(_G.GetInventoryItemQuality, "player", slotId)
+		if okQ and type(quality) == "number" and not Compat.IsSecret(quality) then
+			item.quality = quality
+		end
+	end
+
+	item.equipLoc, item.icon, item.classID, item.subclassID = instantInfo(link)
+
+	if not item.icon and type(_G.GetInventoryItemTexture) == "function" then
+		local okT, icon = pcall(_G.GetInventoryItemTexture, "player", slotId)
+		if okT and not Compat.IsSecret(icon) then item.icon = icon end
+	end
+	return item
+end
+
+--- Show Blizzard's tooltip for an equipped item over one of OUR frames.
+function Compat.ShowInventoryTooltip(owner, slotId)
+	local tip = _G.GameTooltip
+	if type(tip) ~= "table" or type(tip.SetInventoryItem) ~= "function" then return false end
+	pcall(tip.SetOwner, tip, owner, "ANCHOR_RIGHT")
+	local ok = pcall(tip.SetInventoryItem, tip, "player", slotId)
+	if ok then pcall(tip.Show, tip) end
+	return ok
+end
+
+--------------------------------------------------------------------------------
+-- Spells and items by ID (SPEC F-2.17: enchant names and text come from the
+-- client). UNVERIFIED on Forever: `/dyruprobe enchants` resolves a sample of
+-- the IDs. Every getter returns nil rather than a secret or an error; items
+-- the client hasn't cached yet return nil too, and callers fall back.
+--------------------------------------------------------------------------------
+
+local function firstReadable(fn, ...)
+	if type(fn) ~= "function" then return nil end
+	local ok, value = pcall(fn, ...)
+	if not ok or value == nil or Compat.IsSecret(value) then return nil end
+	return value
+end
+
+function Compat.GetSpellName(spellId)
+	local spellApi = _G.C_Spell
+	if spellApi and spellApi.GetSpellName then return firstReadable(spellApi.GetSpellName, spellId) end
+	return firstReadable(_G.GetSpellInfo, spellId)
+end
+
+function Compat.GetSpellIcon(spellId)
+	local spellApi = _G.C_Spell
+	if spellApi and spellApi.GetSpellTexture then return firstReadable(spellApi.GetSpellTexture, spellId) end
+	return firstReadable(_G.GetSpellTexture, spellId)
+end
+
+function Compat.GetItemName(itemId)
+	local itemApi = _G.C_Item
+	if itemApi and itemApi.GetItemNameByID then
+		local name = firstReadable(itemApi.GetItemNameByID, itemId)
+		if name then return name end
+	end
+	local getter = (itemApi and itemApi.GetItemInfo) or _G.GetItemInfo
+	return firstReadable(getter, itemId)
+end
+
+function Compat.GetItemIcon(itemId)
+	local itemApi = _G.C_Item
+	if itemApi and itemApi.GetItemIconByID then
+		local icon = firstReadable(itemApi.GetItemIconByID, itemId)
+		if icon then return icon end
+	end
+	local getter = (itemApi and itemApi.GetItemInfoInstant) or _G.GetItemInfoInstant
+	if type(getter) ~= "function" then return nil end
+	local ok, _, _, _, _, icon = pcall(getter, itemId)
+	if ok and icon and not Compat.IsSecret(icon) then return icon end
+	return nil
+end
+
+--- Show Blizzard's tooltip for a spell or an item ID over one of OUR frames.
+-- @param kind "spell" or "item"
+function Compat.ShowIdTooltip(owner, kind, id)
+	local tip = _G.GameTooltip
+	local method = kind == "spell" and "SetSpellByID" or "SetItemByID"
+	if type(tip) ~= "table" or type(tip[method]) ~= "function" then return false end
+	pcall(tip.SetOwner, tip, owner, "ANCHOR_RIGHT")
+	local ok = pcall(tip[method], tip, id)
+	if ok then pcall(tip.Show, tip) end
+	return ok
+end
+
+--- Blizzard's colour code for an item quality ("ffa335ee"), or a built-in one.
+local QUALITY_HEX = { [0] = "ff9d9d9d", "ffffffff", "ff1eff00", "ff0070dd", "ffa335ee", "ffff8000", "ffe6cc80" }
+function Compat.ItemQualityHex(quality)
+	local colors = _G.ITEM_QUALITY_COLORS
+	local entry = type(colors) == "table" and colors[quality]
+	if type(entry) == "table" and type(entry.hex) == "string" then
+		local hex = entry.hex:match("^|c(%x%x%x%x%x%x%x%x)$")
+		if hex then return hex end
+	end
+	return QUALITY_HEX[quality] or "ffffffff"
+end
+
+--------------------------------------------------------------------------------
 -- Report
 --------------------------------------------------------------------------------
 
@@ -466,5 +638,7 @@ function Compat.Describe()
 		editModeCallbacks = Compat.hasEditModeCallbacks,
 		alertBaseAnchor = Compat.hasAlertBaseAnchor,
 		lootRollAnchor = Compat.LootRollAnchorAvailable(),
+		equippedItemLinks = type(_G.GetInventoryItemLink) == "function",
+		rangedSlot = Compat.GetInventorySlotId("RangedSlot") ~= nil,
 	}
 end

@@ -181,3 +181,28 @@ Other findings:
 (`WTF\Account\<account>\<realm id>\<character>\SavedVariables\Dyrutilities.lua`)
 with `version = 1`, `firstRun = false`, and empty `modules` and `window`. That
 matches SPEC §7. The welcome line ran.
+
+## Equipped gear (feature F-2, Enchant Finder)
+
+Measured 28 Nov 2026 with `/dyruprobe enchants`: a level 7 character, out of
+combat, with nothing enchanted, wearing a two-hand sword and a bow.
+
+| Question | Assumed (retail) | Observed |
+|---|---|---|
+| `GetInventorySlotInfo("WristSlot")` etc. return slot numbers | Yes | **Yes**, the usual numbers (head 1 to ranged 18), not secret |
+| A `RangedSlot` exists | Unknown (retail removed it) | **Yes**, slot 18; a bow is in it with `INVTYPE_RANGED` |
+| A `NeckSlot` exists (Forever has Necklace enchants) | Yes | **Yes**, slot 2 (empty on this character) |
+| `GetInventoryItemLink("player", id)` is readable, not secret | Yes | **Yes**, out of combat. Links colour with `\|cnIQ<n>:` |
+| The link's second `item:` field is the permanent enchant ID, empty or `0` when none | Yes | **Empty** on every unenchanted item. **An enchanted item has not been measured** |
+| `GetInventoryItemQuality` readable | Yes | **Yes** (0, 1 and 2 seen) |
+| `C_Item.GetItemInfoInstant(link)` gives equip location, class, subclass | Yes | **Yes**. The global `GetItemInfoInstant` is absent |
+| Weapon class `2`, wand subclass `19`, fishing pole `20` | Yes | **Yes** (`Enum`); two-hand sword 8, bow 2 |
+| `UnitLevel("player")` readable, not secret | Probably | **Yes**; `GetMaxPlayerLevel` reports 60 |
+| `GameTooltip:SetInventoryItem` | Present | **Present** |
+| `PLAYER_EQUIPMENT_CHANGED`, `PLAYER_LEVEL_UP` | Present | **Both register** |
+| Enchant spell IDs from Wowhead's Forever data resolve via `C_Spell.GetSpellName`, including Forever-new ones | Yes | **Yes**, all five sampled (1248805, 13931, 20034, 1249059, 1219579), names matching |
+| Enhancement item IDs resolve via `C_Item.GetItemNameByID` (possibly after a cache miss) | Yes | **Only when cached**: 279272 resolved; 18329, 252436 and 18169 returned nil. The list then shows the data file's name |
+| `GameTooltip:SetSpellByID` / `SetItemByID` | Present | **Present** (what they display was not measured) |
+
+Still unmeasured: an enchanted item's link, an off-hand item, and whether any
+of these turn secret in combat.

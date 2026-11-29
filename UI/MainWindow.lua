@@ -323,7 +323,7 @@ end
 
 function MainWindow:Show()
 	self:Build()
-	frame:Show()
+	frame:Present()
 	self:Refresh()
 end
 

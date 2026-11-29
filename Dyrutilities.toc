@@ -20,6 +20,9 @@ Core\Widgets.lua
 # Modules go here in menu order, one directory each: Modules\<Name>\<Name>.lua
 # Every module directory needs a README.md (SPEC 5.4); Tests\run_tests.py checks.
 Modules\LootFramePositions\LootFramePositions.lua
+Modules\EnchantFinder\EnchantData.lua
+Modules\EnchantFinder\EnchantFinder.lua
+Modules\EnchantFinder\EnchantList.lua
 
 UI\MainWindow.lua
 UI\SettingsStub.lua
