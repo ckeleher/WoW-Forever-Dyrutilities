@@ -111,6 +111,7 @@ function Sync-All {
 
         # The addon is the repo minus everything that is not the addon.
         $exclude = @(
+            ".github", "dist", "CHANGELOG.md", "INSTALL.md",
             ".git", ".gitignore", ".gitattributes", ".claude",
             "Documents", "Probe", "Tests", "Tools",
             "README.md", "CLAUDE.md",

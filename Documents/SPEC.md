@@ -49,6 +49,12 @@ were chosen to keep moving and are open to change. Confirm or overturn them.
 | D-17 | TOC file name | Plain `Dyrutilities.toc`, not `Dyrutilities_Forever.toc`. With one client there is nothing to select between | **Claude default** | 25 Nov 2026 |
 | D-18 | Module documentation | Each module lives in its own directory `Modules/<Name>/` with a `README.md` explaining it functionally and technically (§5.4). Enforced by `Tests/run_tests.py` | User | 26 Nov 2026 |
 | D-19 | Module slash subcommands | A module may declare `/dyru <word>` subcommands (§5.5). One works only while its module is running; otherwise it says the feature is off. `/dyru help` lists a module's commands only while it is running | User | 27 Nov 2026 |
+| D-20 | Releases | Merging to `main` publishes a GitHub release, only when something in the download changed (`Documents/RELEASING.md`) | User | 29 Nov 2026 |
+| D-21 | Version numbers | `x.y.z` in the TOC, raised by the PR that changes the addon. CI fails the PR otherwise | User | 29 Nov 2026 |
+| D-22 | Release notes | A player-facing `CHANGELOG.md` section per version, required by CI | User | 29 Nov 2026 |
+| D-23 | Package contents | One `Dyrutilities/` folder: the TOC, the files it loads, `LICENSE`. No module READMEs | User | 29 Nov 2026 |
+| D-24 | Distribution | GitHub releases, installed by hand (`INSTALL.md`). CurseForge undecided | User | 29 Nov 2026 |
+| D-25 | Release mechanics | Tags `vX.Y.Z`, asset `Dyrutilities-X.Y.Z.zip`, 0.x published as normal releases (not pre-releases), so the "latest release" link works. First release is 0.1.0 | **Claude default** | 29 Nov 2026 |
 
 ---
 

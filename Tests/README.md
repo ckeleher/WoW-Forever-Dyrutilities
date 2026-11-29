@@ -37,6 +37,12 @@ installed. It fails when:
   would never load it,
 - or the TOC lists a module file that does not exist.
 
+## Release packager tests
+
+`run_tests.py` also runs `test_release.py`, which tests `Tools/release.py`
+against a throwaway git repository: what goes into the zip, and when a release
+is needed, refused or skipped. It needs `git`, and nothing else installed.
+
 ## What is covered
 
 There are no real features yet, so `tests.lua` registers **fixture modules**,

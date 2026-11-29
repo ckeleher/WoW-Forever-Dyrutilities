@@ -1,0 +1,59 @@
+# Checks every pull request; releases on every merge to main that changes the
+# addon itself. See Documents/RELEASING.md.
+name: Checks and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.release.outputs.release }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the release check compares against the last tag
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install lupa
+      - run: python Tests/luaparse.py
+      - run: python Tests/run_tests.py
+      - id: release
+        run: python Tools/release.py check
+      - run: python Tools/release.py build
+
+  release:
+    needs: check
+    if: github.event_name == 'push' && needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # Two quick merges must not publish at once, and neither may be cancelled.
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python Tools/release.py build
+      - run: python Tools/release.py notes > notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: >
+          gh release create "v$VERSION" "dist/Dyrutilities-$VERSION.zip"
+          --target "$GITHUB_SHA"
+          --title "Dyrutilities $VERSION"
+          --notes-file notes.md

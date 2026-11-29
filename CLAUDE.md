@@ -26,6 +26,13 @@ their *structure* does.
 - Read-only and sync commands (`git status`, `git diff`, `git log`,
   `git fetch`, `git pull`) are always fine.
 
+## Releases
+
+Merging to `main` publishes a release (`Documents/RELEASING.md`). A change to
+anything that ships (the TOC, a file it lists, `LICENSE`) raises `## Version:`
+in the TOC and adds a player-facing `## x.y.z` section to `CHANGELOG.md` in the
+same change. `python Tools/release.py check` verifies it, and CI enforces it.
+
 ## How decisions get made
 
 - **Do not make design assumptions.** Work through each decision with the user
