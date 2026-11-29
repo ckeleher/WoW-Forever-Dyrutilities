@@ -77,6 +77,21 @@ local function help()
 	Errors:Print("  |cffffcc00/dyru compat|r - what this client supports")
 	Errors:Print("  |cffffcc00/dyru errors [reset]|r - errors recorded this session")
 	Errors:Print("  |cffffcc00/dyru debug|r - verbose logging")
+
+	-- A running module's own commands, in menu order (SPEC §5.5).
+	for _, module in ipairs(ns.moduleOrder) do
+		if module:IsRunning() then
+			local words = {}
+			for word, command in pairs(ns.moduleCommands) do
+				if command.module == module then words[#words + 1] = word end
+			end
+			table.sort(words)
+			for _, word in ipairs(words) do
+				local command = ns.moduleCommands[word]
+				Errors:Print(string.format("  |cffffcc00/dyru %s|r - %s", word, command.help or module.title))
+			end
+		end
+	end
 end
 
 local function compatReport()
@@ -113,6 +128,20 @@ local commands = {
 }
 ns.commands = commands
 
+for word, command in pairs(ns.moduleCommands) do
+	assert(commands[word] == nil, "module " .. command.module.name
+		.. " declares '" .. word .. "', which is a core command")
+end
+
+local function runModuleCommand(command, rest)
+	local module = command.module
+	if not module:IsRunning() then
+		Errors:Print(string.format("%s is off. Turn it on in |cffffcc00/dyru|r.", module.title))
+		return
+	end
+	module:Safe("slash:" .. command.word, command.run, module, rest or "")
+end
+
 function ns:HandleSlash(input)
 	local cmd, rest = (input or ""):match("^%s*(%S*)%s*(.-)%s*$")
 	cmd = (cmd or ""):lower()
@@ -125,6 +154,12 @@ function ns:HandleSlash(input)
 	local handler = commands[cmd]
 	if handler then
 		Errors:Safe("slash:" .. cmd, handler, rest or "")
+		return
+	end
+
+	local moduleCommand = ns.moduleCommands[cmd]
+	if moduleCommand then
+		runModuleCommand(moduleCommand, rest)
 		return
 	end
 

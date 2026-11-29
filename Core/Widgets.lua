@@ -175,6 +175,11 @@ function Widgets:Window(opts)
 	local frame = CreateFrame("Frame", opts.name, UIParent)
 	frame:SetSize(opts.width or 400, opts.height or 300)
 	frame:SetFrameStrata("DIALOG")
+	-- Our windows share a strata. Without this they sit at the same frame
+	-- level and their pieces interleave (one's rows drawn over the other's
+	-- background). Toplevel raises a window when clicked; Present raises it
+	-- when opened.
+	if frame.SetToplevel then frame:SetToplevel(true) end
 	frame:SetClampedToScreen(true)
 	frame:EnableMouse(true)   -- clicks on the body must not fall through to the world
 	Widgets:Box(frame)
@@ -216,6 +221,12 @@ function Widgets:Window(opts)
 		if frame.SetUserPlaced then pcall(frame.SetUserPlaced, frame, false) end
 		Widgets:SavePosition(frame, opts.store)
 	end)
+
+	--- Show the window above our other windows.
+	function frame:Present()
+		self:Show()
+		if self.Raise then self:Raise() end
+	end
 
 	function frame:ResetPosition()
 		if opts.store then opts.store.point = nil end
