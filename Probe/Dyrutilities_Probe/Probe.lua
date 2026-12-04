@@ -42,6 +42,15 @@
 --                              each slot's ID, raw link, enchant field, quality,
 --                              equip location and class, all secrecy-checked;
 --                              the player's level. Saved to DyrutilitiesProbeDB.enchants
+--   /dyruprobe buffs           your buffs and every way of asking about one of
+--                              them (default Righteous Fury), for the buff
+--                              watcher. Saved to DyrutilitiesProbeDB.buffs
+--   /dyruprobe buffs target <name or ID>   watch a different buff
+--   /dyruprobe buffs watch     record those readings as you change zone, group
+--                              and combat; survives reloads. Again to stop
+--   /dyruprobe buffs mark <note>   put a note in the recording
+--   /dyruprobe buffs button    a click-to-cast button for the watched buff
+--   /dyruprobe buffs clear     empty the recording
 --   /dyruprobe dump            re-print the last survey's verdicts
 --
 -- Adding a probe: a local function, a line in the dispatcher at the bottom, a
@@ -1279,6 +1288,504 @@ local function enchantsProbe()
 	out("Check by eye: is the enchant field non-zero exactly on the items you know are enchanted?")
 end
 
+--------------------------------------------------------------------------------
+-- Buffs: what can addon code learn about the player's own buffs, and where?
+--
+-- For the buff watcher. The question that decides its design is whether a
+-- MISSING buff can be told apart from a HIDDEN one: GetPlayerAuraBySpellID is
+-- documented to return nothing in both cases. `watch` records the same set of
+-- readings as the player moves between town, group, dungeon and combat.
+--
+-- Nothing secret is ever compared, used as a key or saved.
+--------------------------------------------------------------------------------
+
+local BUFF_DEFAULT = "Righteous Fury"
+local BUFF_LOG_MAX = 300
+
+local BUFF_API = {
+	"C_UnitAuras.GetAuraDataByIndex", "C_UnitAuras.GetPlayerAuraBySpellID",
+	"C_UnitAuras.GetAuraDataBySpellName", "C_UnitAuras.GetAuraDataByAuraInstanceID",
+	"C_UnitAuras.GetUnitAuraInstanceIDs", "C_UnitAuras.GetUnitAuras",
+	"C_UnitAuras.GetAuraDuration", "C_UnitAuras.AddAuraSound", "AuraUtil.FindAuraByName",
+	"C_Secrets.HasSecretRestrictions", "C_Secrets.ShouldAurasBeSecret",
+	"C_Secrets.ShouldSpellAuraBeSecret", "C_Secrets.GetSpellAuraSecrecy",
+	"C_Secrets.ShouldUnitAuraIndexBeSecret", "C_Secrets.ShouldUnitAuraInstanceBeSecret",
+	"C_RestrictedActions.IsAddOnRestrictionActive", "C_RestrictedActions.GetAddOnRestrictionState",
+	"Enum.AddOnRestrictionType", "C_Spell.GetSpellInfo", "IsPlayerSpell", "C_SpellBook.IsSpellKnown",
+	"IsInInstance", "GetInstanceInfo", "IsInGroup", "IsInRaid", "GetNumGroupMembers",
+	"UnitGroupRolesAssigned", "IsResting", "IsMounted", "UnitIsDeadOrGhost", "UnitOnTaxi",
+	"GetShapeshiftForm", "PlaySound",
+}
+
+local BUFF_EVENTS = {
+	"PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "GROUP_ROSTER_UPDATE",
+	"PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "ADDON_RESTRICTION_STATE_CHANGED",
+	"ENCOUNTER_START", "ENCOUNTER_END", "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST",
+	"PLAYER_UPDATE_RESTING", "PLAYER_MOUNT_DISPLAY_CHANGED", "PLAYER_ROLES_ASSIGNED",
+	"UNIT_AURA", "UNIT_SPELLCAST_SUCCEEDED", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
+}
+
+-- Events after which restrictions may settle a moment later: read again.
+local BUFF_REREAD = { PLAYER_ENTERING_WORLD = true, PLAYER_REGEN_DISABLED = true, PLAYER_REGEN_ENABLED = true }
+
+local function buffState()
+	local state = DyrutilitiesProbeDB.buffs
+	if type(state) ~= "table" then
+		state = {}
+		DyrutilitiesProbeDB.buffs = state
+	end
+	state.target = state.target or BUFF_DEFAULT
+	state.log = state.log or {}
+	return state
+end
+
+--- Any value as something safe to print, compare and save.
+local function plain(value)
+	if isSecret(value) then return "<secret>" end
+	if value == nil then return "nil" end
+	local kind = type(value)
+	if kind == "string" or kind == "number" or kind == "boolean" then return value end
+	return "<" .. kind .. ">"
+end
+
+--- The first result of an API call, as a plain value.
+local function reading(path, ...)
+	local fn = resolve(path)
+	if type(fn) ~= "function" then return "(absent)" end
+	local ok, value = pcall(fn, ...)
+	if not ok then return "error: " .. tostring(plain(value)) end
+	return plain(value)
+end
+
+local function field(tbl, key)
+	local ok, value = pcall(function() return tbl[key] end)
+	if not ok then return "<unreadable>" end
+	return plain(value)
+end
+
+--- An aura (or the lack of one) as one line: "name #spellID @instance".
+local function auraText(aura)
+	if isSecret(aura) then return "<secret>" end
+	if aura == nil then return "nil" end
+	if type(aura) ~= "table" then return "<" .. type(aura) .. ">" end
+	return tostring(field(aura, "name")) .. " #" .. tostring(field(aura, "spellId"))
+		.. " @" .. tostring(field(aura, "auraInstanceID"))
+end
+
+local function auraCall(path, ...)
+	local fn = resolve(path)
+	if type(fn) ~= "function" then return "(absent)" end
+	local ok, aura = pcall(fn, ...)
+	if not ok then return "error: " .. tostring(plain(aura)) end
+	return auraText(aura)
+end
+
+--- A list of instance IDs as plain values, or a word saying why not.
+local function idList(list)
+	if isSecret(list) then return "<secret>" end
+	if list == nil then return "nil" end
+	local copy = {}
+	local ok = pcall(function()
+		for i = 1, #list do copy[i] = plain(list[i]) end
+	end)
+	if not ok then return "<unreadable>" end
+	return copy
+end
+
+local function contains(list, value)
+	if type(list) ~= "table" or value == nil then return "unknown" end
+	local unreadable = false
+	for _, entry in ipairs(list) do
+		if entry == value then return "yes" end
+		if type(entry) ~= "number" then unreadable = true end
+	end
+	return unreadable and "unknown" or "no"
+end
+
+local function resolveTarget(state)
+	local id = tonumber(state.target)
+	if id then
+		state.spellID = id
+		local name = reading("C_Spell.GetSpellName", id)
+		state.spellName = name ~= "nil" and name or nil
+		return
+	end
+	state.spellName = state.target
+	local fn = resolve("C_Spell.GetSpellInfo")
+	if type(fn) ~= "function" then return end
+	local ok, info = pcall(fn, state.target)
+	if ok and not isSecret(info) and type(info) == "table" then
+		local spellID = field(info, "spellID")
+		if type(spellID) == "number" then state.spellID = spellID end
+	end
+end
+
+local function contextReading()
+	local context = {
+		inCombat = reading("InCombatLockdown"),
+		affectingCombat = reading("UnitAffectingCombat", "player"),
+		inGroup = reading("IsInGroup"),
+		inRaid = reading("IsInRaid"),
+		groupMembers = reading("GetNumGroupMembers"),
+		role = reading("UnitGroupRolesAssigned", "player"),
+		resting = reading("IsResting"),
+		mounted = reading("IsMounted"),
+		deadOrGhost = reading("UnitIsDeadOrGhost", "player"),
+		onTaxi = reading("UnitOnTaxi", "player"),
+		form = reading("GetShapeshiftForm"),
+		encounter = reading("IsEncounterInProgress"),
+	}
+	if type(IsInInstance) == "function" then
+		local ok, inInstance, kind = pcall(IsInInstance)
+		context.inInstance = ok and plain(inInstance) or "error"
+		context.instanceType = ok and plain(kind) or "error"
+	end
+	if type(GetInstanceInfo) == "function" then
+		local ok, name, kind, difficulty, difficultyName, _, _, _, mapID = pcall(GetInstanceInfo)
+		if ok then
+			context.instance = table.concat({ tostring(plain(name)), tostring(plain(kind)),
+				tostring(plain(difficulty)), tostring(plain(difficultyName)), tostring(plain(mapID)) }, " / ")
+		end
+	end
+	return context
+end
+
+local function secrecyReading(spellID)
+	local secrecy = {
+		hasRestrictions = reading("C_Secrets.HasSecretRestrictions"),
+		aurasSecret = reading("C_Secrets.ShouldAurasBeSecret"),
+		firstAuraSecret = reading("C_Secrets.ShouldUnitAuraIndexBeSecret", "player", 1, "HELPFUL"),
+	}
+	if spellID then
+		secrecy.watchedSpellSecret = reading("C_Secrets.ShouldSpellAuraBeSecret", spellID)
+		secrecy.watchedSpellSecrecy = reading("C_Secrets.GetSpellAuraSecrecy", spellID)
+	end
+	local types = Enum and Enum.AddOnRestrictionType
+	if type(types) == "table" then
+		local parts = {}
+		for name, value in pairs(types) do
+			parts[#parts + 1] = name .. "=" .. tostring(reading("C_RestrictedActions.GetAddOnRestrictionState", value))
+		end
+		table.sort(parts)
+		secrecy.restrictions = table.concat(parts, " ")
+	end
+	return secrecy
+end
+
+--- Every way of asking about the watched buff, plus the whole helpful list.
+local function auraReading(state)
+	local watched, auras = {}, {}
+	local foundInList, listReadable = nil, true
+
+	local getByIndex = resolve("C_UnitAuras.GetAuraDataByIndex")
+	if type(getByIndex) == "function" then
+		for i = 1, 40 do
+			local ok, aura = pcall(getByIndex, "player", i, "HELPFUL")
+			if not ok then
+				auras[#auras + 1] = "error: " .. tostring(plain(aura))
+				listReadable = false
+				break
+			end
+			if not isSecret(aura) and aura == nil then break end
+			auras[#auras + 1] = auraText(aura)
+			if isSecret(aura) then
+				listReadable = false
+			else
+				local name, spellID = field(aura, "name"), field(aura, "spellId")
+				if name == "<secret>" or spellID == "<secret>" then listReadable = false end
+				if (state.spellID and spellID == state.spellID) or (state.spellName and name == state.spellName) then
+					foundInList = { spellID = spellID, instanceID = field(aura, "auraInstanceID"),
+						duration = field(aura, "duration"), expires = field(aura, "expirationTime") }
+				end
+			end
+		end
+	else
+		listReadable = false
+	end
+
+	if foundInList then
+		watched.inList = "found"
+		watched.duration, watched.expires = foundInList.duration, foundInList.expires
+		if type(foundInList.instanceID) == "number" then state.instanceID = foundInList.instanceID end
+		if type(foundInList.spellID) == "number" then state.spellID = foundInList.spellID end
+	else
+		watched.inList = listReadable and "not found" or "unreadable"
+	end
+
+	if state.spellID then
+		watched.byID = auraCall("C_UnitAuras.GetPlayerAuraBySpellID", state.spellID)
+		watched.known = reading("IsPlayerSpell", state.spellID)
+	end
+	if state.spellName then
+		watched.byName = auraCall("C_UnitAuras.GetAuraDataBySpellName", "player", state.spellName, "HELPFUL")
+	end
+
+	local ids = "(absent)"
+	local getIDs = resolve("C_UnitAuras.GetUnitAuraInstanceIDs")
+	if type(getIDs) == "function" then
+		local ok, list = pcall(getIDs, "player", "HELPFUL")
+		if ok then ids = idList(list) else ids = "error: " .. tostring(plain(list)) end
+	end
+
+	-- The possible way round secrecy: an instance ID learned while readable.
+	if state.instanceID then
+		watched.trackedInstance = state.instanceID
+		watched.trackedStillListed = contains(ids, state.instanceID)
+		watched.byInstance = auraCall("C_UnitAuras.GetAuraDataByAuraInstanceID", "player", state.instanceID)
+	end
+
+	return watched, auras, ids
+end
+
+--- A stable text form, to tell whether anything changed since the last entry.
+local function serialize(value)
+	if type(value) ~= "table" then return tostring(value) end
+	local keys = {}
+	for key in pairs(value) do keys[#keys + 1] = key end
+	table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+	local parts = {}
+	for _, key in ipairs(keys) do parts[#parts + 1] = tostring(key) .. "=" .. serialize(value[key]) end
+	return "{" .. table.concat(parts, ",") .. "}"
+end
+
+local lastSignature, lastLine
+
+local function summaryLine(entry)
+	local c, s, w = entry.context, entry.secrecy, entry.watched
+	return "combat=" .. tostring(c.inCombat) .. " group=" .. tostring(c.inGroup)
+		.. " instance=" .. tostring(c.instanceType) .. " aurasSecret=" .. tostring(s.aurasSecret)
+		.. " | list=" .. tostring(w.inList) .. " byID=" .. tostring(w.byID)
+		.. " trackedListed=" .. tostring(w.trackedStillListed)
+end
+
+--- Record one reading. `extra` is what the triggering event carried.
+local function snapshot(trigger, extra, always)
+	local state = buffState()
+	if not state.spellID then resolveTarget(state) end
+	local watched, auras, ids = auraReading(state)
+	local entry = {
+		trigger = trigger, extra = extra, target = state.target, spellID = state.spellID,
+		context = contextReading(), secrecy = secrecyReading(state.spellID),
+		watched = watched, auras = auras, instanceIDs = ids,
+	}
+
+	local signature = serialize(entry)
+	local log = state.log
+	if signature == lastSignature and log[#log] and not always then
+		log[#log].repeats = (log[#log].repeats or 0) + 1
+		return entry
+	end
+	lastSignature = signature
+	entry.time = date("%H:%M:%S")
+	log[#log + 1] = entry
+	while #log > BUFF_LOG_MAX do table.remove(log, 1) end
+
+	local line = summaryLine(entry)
+	if line ~= lastLine or always then
+		lastLine = line
+		out("[" .. trigger .. "]", line)
+	end
+	return entry
+end
+
+local function auraUpdateText(info)
+	if isSecret(info) then return "updateInfo=<secret>" end
+	if type(info) ~= "table" then return "updateInfo=" .. tostring(plain(info)) end
+	local state = buffState()
+	local parts = { "full=" .. tostring(field(info, "isFullUpdate")) }
+	local ok = pcall(function()
+		local added = info.addedAuras
+		if isSecret(added) then
+			parts[#parts + 1] = "added=<secret>"
+		elseif added then
+			for i = 1, #added do parts[#parts + 1] = "added " .. auraText(added[i]) end
+		end
+		for _, key in ipairs({ "updatedAuraInstanceIDs", "removedAuraInstanceIDs" }) do
+			local list = idList(info[key])
+			if type(list) == "table" then
+				local text = {}
+				for i, value in ipairs(list) do text[i] = tostring(value) end
+				parts[#parts + 1] = key .. "=" .. table.concat(text, ",")
+				if key == "removedAuraInstanceIDs" and contains(list, state.instanceID) == "yes" then
+					parts[#parts + 1] = "TRACKED-REMOVED"
+					out("the watched buff's instance was reported removed")
+				end
+			elseif list ~= "nil" then
+				parts[#parts + 1] = key .. "=" .. list
+			end
+		end
+	end)
+	if not ok then parts[#parts + 1] = "<unreadable>" end
+	return table.concat(parts, "; ")
+end
+
+local buffFrame
+
+local function onBuffEvent(_, event, ...)
+	local extra
+	if event == "UNIT_AURA" or event == "UNIT_SPELLCAST_SUCCEEDED" then
+		local unit = ...
+		if isSecret(unit) or unit ~= "player" then return end
+		if event == "UNIT_AURA" then
+			local _, info = ...
+			extra = auraUpdateText(info)
+		else
+			local _, _, spellID = ...
+			local name = "<secret>"
+			if not isSecret(spellID) then name = reading("C_Spell.GetSpellName", spellID) end
+			extra = "cast #" .. tostring(plain(spellID)) .. " " .. tostring(name)
+			out(extra)
+		end
+	elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+		local addon, what = ...
+		if plain(addon) ~= "Dyrutilities_Probe" then return end
+		extra = "blocked: " .. tostring(plain(what))
+		out(extra)
+	else
+		local a, b = ...
+		if select("#", ...) > 0 then extra = tostring(plain(a)) .. " " .. tostring(plain(b)) end
+	end
+
+	snapshot(event, extra)
+	if BUFF_REREAD[event] and C_Timer and C_Timer.After then
+		C_Timer.After(1, function()
+			if buffState().watching then snapshot(event .. " +1s") end
+		end)
+	end
+end
+
+local function startWatching()
+	if not buffFrame then
+		buffFrame = CreateFrame("Frame")
+		buffFrame:SetScript("OnEvent", onBuffEvent)
+	end
+	local state = buffState()
+	state.watching = true
+	state.events = {}
+	for _, event in ipairs(BUFF_EVENTS) do
+		local ok = false
+		if eventExists(event) ~= false then
+			if (event == "UNIT_AURA" or event == "UNIT_SPELLCAST_SUCCEEDED") and buffFrame.RegisterUnitEvent then
+				ok = pcall(buffFrame.RegisterUnitEvent, buffFrame, event, "player")
+			else
+				ok = pcall(buffFrame.RegisterEvent, buffFrame, event)
+			end
+		end
+		state.events[event] = ok and true or false
+	end
+end
+
+local function stopWatching()
+	buffState().watching = false
+	if buffFrame then buffFrame:UnregisterAllEvents() end
+end
+
+local castButton
+
+--- A click-to-cast button, to learn whether an alert could cast the buff.
+local function toggleButton()
+	if type(InCombatLockdown) == "function" and InCombatLockdown() then
+		out("|cffff5555Leave combat first:|r a secure button can't be set up or hidden in combat.")
+		return
+	end
+	if castButton and castButton:IsShown() then
+		castButton:Hide()
+		out("Cast button hidden.")
+		return
+	end
+	local state = buffState()
+	resolveTarget(state)
+	if not castButton then
+		local ok, button = pcall(CreateFrame, "Button", "DyrutilitiesProbeCastButton", UIParent,
+			"SecureActionButtonTemplate")
+		if not ok then
+			out("|cffff5555Could not build a secure button:|r", tostring(button))
+			return
+		end
+		button:SetSize(48, 48)
+		button:SetPoint("CENTER", UIParent, "CENTER", 0, -160)
+		button.icon = button:CreateTexture(nil, "ARTWORK")
+		button.icon:SetAllPoints()
+		button:RegisterForClicks("AnyUp", "AnyDown")
+		button:SetScript("PostClick", function(_, mouseButton, down)
+			out("cast button clicked", tostring(mouseButton), down and "(down)" or "(up)")
+		end)
+		castButton = button
+	end
+	castButton:SetAttribute("type", "spell")
+	castButton:SetAttribute("spell", state.spellName or state.spellID)
+	castButton.icon:SetTexture(state.spellID and C_Spell and C_Spell.GetSpellTexture
+		and C_Spell.GetSpellTexture(state.spellID) or "Interface\\Icons\\INV_Misc_QuestionMark")
+	castButton:Show()
+	out("Cast button shown below the centre of the screen: click it to cast " .. tostring(state.target)
+		.. ", in and out of combat. /dyruprobe buffs button hides it.")
+end
+
+local function buffSurvey()
+	header("Player buffs")
+	local state = buffState()
+	resolveTarget(state)
+	state.api = {}
+	local absent = {}
+	for _, path in ipairs(BUFF_API) do
+		state.api[path] = exists(path)
+		if not state.api[path] then absent[#absent + 1] = path end
+	end
+	out("watching for:", tostring(state.target), "spell ID:", tostring(state.spellID))
+	out("absent:", #absent > 0 and table.concat(absent, ", ") or "nothing")
+
+	local entry = snapshot("manual", nil, true)
+	out("your buffs (" .. #entry.auras .. "):")
+	for _, text in ipairs(entry.auras) do out("  " .. text) end
+	out("secrecy: spell=" .. tostring(entry.secrecy.watchedSpellSecret)
+		.. " level=" .. tostring(entry.secrecy.watchedSpellSecrecy))
+	out("restrictions:", tostring(entry.secrecy.restrictions))
+end
+
+local function buffsProbe(rest)
+	local word, argument = rest:match("^(%S*)%s*(.-)%s*$")
+	word = word:lower()
+	local state = buffState()
+
+	if word == "" then
+		buffSurvey()
+	elseif word == "target" and argument ~= "" then
+		state.target = argument
+		state.spellID, state.spellName, state.instanceID = nil, nil, nil
+		resolveTarget(state)
+		out("Now watching for", argument, "spell ID:", tostring(state.spellID))
+	elseif word == "watch" then
+		if state.watching then
+			stopWatching()
+			out("Stopped recording.", #state.log, "entries kept; /reload to write them to disk.")
+		else
+			startWatching()
+			out("|cff40ff40Recording|r, and it carries on through reloads and zoning until you run this again.")
+			snapshot("start", nil, true)
+		end
+	elseif word == "mark" and argument ~= "" then
+		snapshot("mark", argument, true)
+		out("Marked:", argument)
+	elseif word == "button" then
+		toggleButton()
+	elseif word == "clear" then
+		state.log, state.instanceID, lastSignature, lastLine = {}, nil, nil, nil
+		out("Buff log cleared.")
+	else
+		out("Usage: /dyruprobe buffs [target <name or ID> | watch | mark <note> | button | clear]")
+	end
+end
+
+-- Saved variables replace the file-load table later, so resume at login.
+local buffResume = CreateFrame("Frame")
+buffResume:RegisterEvent("PLAYER_LOGIN")
+buffResume:SetScript("OnEvent", function()
+	if DyrutilitiesProbeDB.buffs and DyrutilitiesProbeDB.buffs.watching then
+		startWatching()
+		out("Still recording buffs (/dyruprobe buffs watch to stop).")
+	end
+end)
+
 local function dump()
 	local record = DyrutilitiesProbeDB.survey
 	if not record then
@@ -1295,7 +1802,7 @@ end
 
 local function usage()
 	out("Usage: |cffffcc00/dyruprobe|r [survey | settings | compartment | globals <pattern> | ns <Name> | "
-		.. "lootframes [move] | editmode [watch] | enchants | dump]")
+		.. "lootframes [move] | editmode [watch] | enchants | buffs | dump]")
 end
 
 SLASH_DYRUTILITIESPROBE1 = "/dyruprobe"
@@ -1321,6 +1828,8 @@ SlashCmdList["DYRUTILITIESPROBE"] = function(input)
 		editModeProbe(rest)
 	elseif cmd == "enchants" then
 		enchantsProbe()
+	elseif cmd == "buffs" then
+		buffsProbe(rest)
 	elseif cmd == "dump" then
 		dump()
 	else

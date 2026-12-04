@@ -206,3 +206,21 @@ combat, with nothing enchanted, wearing a two-hand sword and a bow.
 
 Still unmeasured: an enchanted item's link, an off-hand item, and whether any
 of these turn secret in combat.
+
+## Player buffs (buff watcher)
+
+**Nothing measured yet.** `/dyruprobe buffs` answers these. "Documented"
+means retail 12.x API documentation and third-party readings of it, looked up
+28 Nov 2026; none of it was tested on Forever.
+
+| Question | Documented | Observed |
+|---|---|---|
+| Own auras readable out of combat in town | Yes | |
+| Own auras readable out of combat **inside a dungeon** | Unclear | |
+| Own auras secret in combat | Yes | |
+| `GetPlayerAuraBySpellID` for a secret aura | Returns nothing, so it looks the same as a missing buff | |
+| `C_Secrets.ShouldAurasBeSecret` says when that is | Present | |
+| Righteous Fury flagged never-secret (`ShouldSpellAuraBeSecret`) | Unknown | |
+| A remembered `auraInstanceID` stays listed, and its removal is reported, while secret | Conflicting reports | |
+| The player's own `UNIT_SPELLCAST_SUCCEEDED` is readable in combat | Yes | |
+| A secure button casts the buff, in and out of combat | Yes | |

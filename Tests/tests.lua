@@ -1252,6 +1252,70 @@ suite("probe: enchants", function()
 	stub.equipped = {}
 end)
 
+suite("probe: buffs", function()
+	local probe = SlashCmdList.DYRUTILITIESPROBE
+	stub.reset()
+	DyrutilitiesProbeDB.buffs = nil
+	stub.spellNames[25780] = "Righteous Fury"
+	stub.auras = { { name = "Righteous Fury", spellId = 25780, auraInstanceID = 7, duration = 1800 } }
+
+	for _, event in ipairs({ "UNIT_AURA", "UNIT_SPELLCAST_SUCCEEDED" }) do stub.validEvents[event] = true end
+	stub.secretValues["secret-aura"] = true
+
+	probe("buffs target 25780")
+	probe("buffs")
+	local state = DyrutilitiesProbeDB.buffs
+	local entry = state.log[#state.log]
+	eq(entry.watched.inList, "found", "a readable buff is found in the list")
+	eq(entry.watched.byID, "Righteous Fury #25780 @7", "and by spell ID")
+	eq(state.instanceID, 7, "and its instance ID is remembered")
+	check(state.api["C_Secrets.ShouldAurasBeSecret"], "with the APIs present recorded")
+
+	probe("buffs watch")
+	check(state.watching, "watch starts recording")
+	local count = #state.log
+	stub.fire("UNIT_AURA", "player", { isFullUpdate = false })
+	stub.fire("UNIT_AURA", "player", { isFullUpdate = false })
+	eq(#state.log, count + 1, "identical readings are counted, not repeated")
+	eq(state.log[#state.log].repeats, 1, "as repeats")
+	stub.fire("UNIT_AURA", "party1", {})
+	eq(#state.log, count + 1, "other units are ignored")
+
+	stub.aurasSecret = true
+	stub.fire("PLAYER_REGEN_DISABLED")
+	entry = state.log[#state.log]
+	eq(entry.watched.inList, "unreadable", "a secret list is not mistaken for a missing buff")
+	eq(entry.watched.byID, "nil", "the by-ID lookup's answer is recorded as given")
+	eq(entry.auras[1], "<secret>", "no secret value is saved")
+	eq(entry.watched.trackedStillListed, "yes", "the remembered instance is still listed")
+	stub.runTimers()
+
+	stub.auras = {}
+	stub.fire("UNIT_AURA", "player", { removedAuraInstanceIDs = { 7 } })
+	entry = state.log[#state.log]
+	check(entry.extra:find("TRACKED%-REMOVED"), "losing the tracked instance is noted")
+	eq(entry.watched.trackedStillListed, "no", "and it leaves the list")
+
+	stub.aurasSecret = false
+	stub.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-guid", 25780)
+	check(stub.chatMatches("cast #25780 Righteous Fury"), "the player's casts are recorded")
+
+	probe("buffs mark buff is off")
+	eq(state.log[#state.log].extra, "buff is off", "marks are recorded")
+	probe("buffs watch")
+	count = #state.log
+	stub.fire("UNIT_AURA", "player", {})
+	eq(#state.log, count, "watch stops recording")
+	probe("buffs clear")
+	eq(#state.log, 0, "clear empties the log")
+	stub.reset()
+	probe("buffs frobnicate")
+	check(stub.chatMatches("Usage: /dyruprobe buffs"), "an unknown word prints usage")
+	eq(#state.log, 0, "and records nothing")
+	stub.auras = {}
+	stub.secretValues["secret-aura"] = nil
+end)
+
 suite("probe: load timing", function()
 	local probe = SlashCmdList.DYRUTILITIESPROBE
 	stub.reset()

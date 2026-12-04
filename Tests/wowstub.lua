@@ -527,4 +527,35 @@ function C_Item.GetItemNameByID(id)
 end
 function C_Item.GetItemIconByID(id) return 2000 + id end
 
+-- The player's helpful auras. While stub.aurasSecret is set the stub behaves as
+-- the documentation describes restriction: the by-ID and by-name lookups return
+-- nothing, and the list holds secret values. Instance IDs stay readable. None
+-- of that is measured on Forever; /dyruprobe buffs is what measures it.
+stub.auras = {}
+stub.aurasSecret = false
+stub.secretValues["secret-aura"] = true
+local function findAura(test)
+	if stub.aurasSecret then return nil end
+	for _, aura in ipairs(stub.auras) do if test(aura) then return aura end end
+	return nil
+end
+_G.C_UnitAuras = {
+	GetAuraDataByIndex = function(_, i)
+		local aura = stub.auras[i]
+		if aura and stub.aurasSecret then return "secret-aura" end
+		return aura
+	end,
+	GetPlayerAuraBySpellID = function(id) return findAura(function(a) return a.spellId == id end) end,
+	GetAuraDataBySpellName = function(_, name) return findAura(function(a) return a.name == name end) end,
+	GetAuraDataByAuraInstanceID = function(_, id)
+		return findAura(function(a) return a.auraInstanceID == id end)
+	end,
+	GetUnitAuraInstanceIDs = function()
+		local ids = {}
+		for i, aura in ipairs(stub.auras) do ids[i] = aura.auraInstanceID end
+		return ids
+	end,
+}
+_G.C_Secrets = { ShouldAurasBeSecret = function() return stub.aurasSecret end }
+
 return stub
