@@ -4,7 +4,20 @@ A collection of small utility and quality-of-life features for **WoW Forever**
 (1.60.1). Each feature is an independent submodule with its own settings,
 switched on from one window. **Every feature starts off.**
 
-No libraries. No features yet: v0.1 is the framework and the menu.
+No libraries.
+
+## Install
+
+**[How to install and update](INSTALL.md).** Download the zip from the
+[latest release](https://github.com/ckeleher/WoW-Forever-Dyrutilities/releases/latest);
+what changed is in the [changelog](CHANGELOG.md).
+
+## Features
+
+- [Loot Frame Positions](Modules/LootFramePositions/README.md): move the loot
+  roll prompts and Blizzard's pop-up alerts from Edit Mode.
+- [Enchant Finder](Modules/EnchantFinder/README.md): list your unenchanted gear
+  and the enchants that fit it.
 
 ## Install (development)
 
@@ -51,3 +64,4 @@ Record results in `Documents/COMPAT_FINDINGS.md`.
 - `Modules/<Name>/README.md`: each feature, explained functionally and
   technically. New ones start from `Documents/MODULE_README_TEMPLATE.md`
 - `Tests/README.md`: the headless test suite
+- `Documents/RELEASING.md`: how a merge to `main` becomes a download

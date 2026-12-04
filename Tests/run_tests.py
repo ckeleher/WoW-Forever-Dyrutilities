@@ -6,11 +6,12 @@
    section, and every module file the TOC lists lives in such a directory.
    This runs first and needs nothing installed; standard Lua cannot list a
    directory, so it lives here rather than in tests.lua.
-2. The Lua suite. Lua 5.1 is what WoW runs, and the difference matters: 5.2
+2. The release packager's tests (Tests/test_release.py). Needs git.
+3. The Lua suite. Lua 5.1 is what WoW runs, and the difference matters: 5.2
    changed `unpack`, `setfenv` and integer division, so a suite that passes
    under a newer Lua proves less than it looks.
 
-Needs lupa for step 2, which bundles the interpreter:
+Needs lupa for step 3, which bundles the interpreter:
 
     python -m venv venv && venv/Scripts/python -m pip install lupa
     python Tests/run_tests.py
@@ -138,10 +139,13 @@ def run_lua_suite():
 
 def main():
     layout_failures = run_layout_check()
+    import test_release  # beside this file, so already on sys.path
+    release_failures = test_release.run()
+    sys.stdout.flush()
     lua_failures = run_lua_suite()
     if lua_failures is None:
         return 2
-    return 1 if (layout_failures or lua_failures) else 0
+    return 1 if (layout_failures or release_failures or lua_failures) else 0
 
 
 if __name__ == "__main__":
