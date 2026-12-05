@@ -225,3 +225,22 @@ Forever.
 | A wider bar still looks right (its pieces stretch) | Unknown | |
 | Anything anchors to the bar | Nothing protected | |
 
+## Righteous Fury and Group Finder roles (feature F-4, Tank Role)
+
+**Nothing measured yet.** `/dyruprobe tankrole` (survey with Righteous Fury on
+and off, then `watch`, then `set` out of a queue and in one) answers these.
+"Assumed" is retail 12.x behaviour, not tested on Forever.
+
+| Question | Assumed | Observed |
+|---|---|---|
+| Righteous Fury is spell 25780 (vanilla's ID) | Probably | |
+| The player's own buffs are readable, not secret, out of combat (`GetAuraDataByIndex`) | Unknown: own health is secret | |
+| The same in combat | Unknown | |
+| `C_UnitAuras.GetPlayerAuraBySpellID` finds Righteous Fury | Yes | |
+| `UNIT_AURA` carries `addedAuras` / `removedAuraInstanceIDs`, readable | Yes | |
+| `UNIT_SPELLCAST_SUCCEEDED` gives a readable spell ID (fallback trigger) | Yes | |
+| `GetLFGRoles` / `SetLFGRoles` exist, readable | Yes | |
+| `SetLFGRoles` works from an addon without a blocked action | Yes | |
+| The roles stick (read back after 5 s) | Yes | |
+| The Dungeon Finder checkboxes follow | After `LFG_ROLE_UPDATE` | |
+| Setting roles while queued: kept, ignored, or drops the queue | Unknown | |
