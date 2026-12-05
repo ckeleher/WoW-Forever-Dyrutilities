@@ -101,7 +101,7 @@ end
 -- Load the addon in TOC order, fixtures where Modules\ files would go
 --------------------------------------------------------------------------------
 
-local CORE = { "Core/Compat.lua", "Core/Errors.lua", "Core/DB.lua", "Core/Module.lua", "Core/Widgets.lua" }
+local CORE = { "Core/Compat.lua", "Core/Errors.lua", "Core/DB.lua", "Core/Module.lua", "Core/Widgets.lua", "Core/EditModePanel.lua" }
 local UI = { "UI/MainWindow.lua", "UI/SettingsStub.lua", "Core/Core.lua" }
 
 local function loadAddon(withFixtures)
@@ -1260,6 +1260,214 @@ suite("probe: load timing", function()
 	check(timing and timing.atProbeLoad:find("Update:yes"), "presence at load is recorded")
 	check(#timing.events > 0 and timing.events[1]:find("ADDON_LOADED"), "and each load event after it")
 	check(stub.chatMatches("load timing"), "and printed")
+end)
+
+suite("module: target cast bar", function()
+	local savedDB = _G.DyrutilitiesCharDB
+	_G.DyrutilitiesCharDB = nil
+	stub.reset()
+	EditModeManagerFrame:Hide()
+	local bar = TargetFrameSpellBar
+	stub.placeTargetCastBar("enemy")
+
+	-- Both Edit Mode modules, as the TOC loads them, to exercise the shared panel.
+	local real = {}
+	for _, path in ipairs(CORE) do loadFile(path)("Dyrutilities", real) end
+	loadFile("Modules/LootFramePositions/LootFramePositions.lua")("Dyrutilities", real)
+	loadFile("Modules/TargetCastBar/TargetCastBar.lua")("Dyrutilities", real)
+	for _, path in ipairs(UI) do loadFile(path)("Dyrutilities", real) end
+	stub.fire("ADDON_LOADED", "Dyrutilities")
+
+	local mod = real.modules.targetcastbar
+	local loot = real.modules.lootframepositions
+	check(mod ~= nil, "the module registers under its key")
+	eq(mod:IsWanted(), false, "and defaults to off")
+	eq(mod.db.showHandle, false, "the handle defaults to hidden")
+	eq(mod.db.point, nil, "no saved position")
+	eq(mod.db.scale, nil, "no saved scale")
+	eq(mod.db.width, nil, "no saved width")
+	check((mod:IsAvailable()), "available: Edit Mode callbacks and a target cast bar exist")
+
+	check(mod:SetWanted(true), "turning it on is accepted")
+	check(mod:IsRunning(), "and starts it live")
+	eq(real.Compat.IsTargetCastBarHeld(), false, "with nothing saved, the bar is not held")
+	stub.placeTargetCastBar("friendly")
+	eq(select(2, bar:GetPoint()), TargetFrame, "and Blizzard places it as usual")
+	eq(select(5, bar:GetPoint()), -20, "where it puts it for a friendly target")
+
+	-- Edit Mode and the shared panel.
+	local panel = mod.panel
+	check(not panel:IsShown(), "the panel is hidden outside Edit Mode")
+	EditModeManagerFrame:EnterEditMode()
+	EventRegistry:TriggerEvent("EditMode.Enter")
+	check(panel:IsShown(), "the panel shows when Edit Mode opens")
+	local box = panel.boxes.targetcastbar
+	check(box and box:IsShown(), "with a Target Cast Bar box")
+	check(not panel.boxes.roll:IsShown() and not panel.boxes.alert:IsShown(),
+		"and no Loot Frame Positions rows while that feature is off")
+	eq(panel.height, 24 + 6 + 26, "sized for one row")
+	check(not mod.handle:IsShown(), "no handle until the box is ticked")
+
+	box:Click()
+	eq(mod.db.showHandle, true, "ticking the box is saved")
+	check(mod.handle:IsShown(), "and shows the handle")
+	eq(mod.handle:GetFrameStrata(), "FULLSCREEN_DIALOG", "above Edit Mode")
+
+	loot:SetWanted(true)
+	check(panel.boxes.roll:IsShown() and panel.boxes.alert:IsShown(), "turning on Loot Frame Positions adds its rows")
+	eq(panel.height, 24 + 6 + 3 * 26, "and the panel grows to three rows")
+	eq(select(3, panel.boxes.targetcastbar:GetPoint()), -24 - 2 * 26, "ours below theirs, in TOC order")
+	loot:SetWanted(false)
+	check(not panel.boxes.roll:IsShown(), "and off again removes them")
+	eq(select(3, panel.boxes.targetcastbar:GetPoint()), -24, "ours moves back up")
+
+	-- Drag: the bar now sits on our anchor.
+	mod.anchor.cx, mod.anchor.cy = UIParent.cx + 40, UIParent.cy - 150
+	mod.handle:Fire("OnDragStop")
+	local point = mod.db.point
+	check(point and point[4] == 40 and point[5] == -150, "the drop is saved as a centre offset")
+	eq(select(2, bar:GetPoint()), mod.anchor, "the bar follows our anchor at once")
+	eq(bar:GetNumPoints(), 1, "with one point only")
+
+	-- Blizzard re-places it for each kind of target: ours stands every time.
+	for _, kind in ipairs({ "enemy", "player", "friendly" }) do
+		stub.placeTargetCastBar(kind)
+		eq(select(2, bar:GetPoint()), mod.anchor, "after Blizzard places it for a " .. kind .. " target, it is ours")
+		eq(select(1, bar:GetPoint()), "CENTER", "centred on our anchor")
+	end
+
+	-- Scale and width, held against Blizzard too.
+	mod:StepScale(1)
+	eq(mod.db.scale, 1.1, "+ scale saves 110%")
+	eq(bar:GetScale(), 1.1, "and applies it")
+	bar:SetScale(1)
+	eq(bar:GetScale(), 1.1, "Blizzard setting the scale back is undone")
+	mod:StepWidth(1)
+	eq(mod.db.width, 160, "+ width starts from Blizzard's 150")
+	eq(bar:GetWidth(), 160, "and applies it")
+	bar:SetWidth(150)
+	eq(bar:GetWidth(), 160, "Blizzard setting the width back is undone")
+	bar:SetSize(150, 10)
+	eq(bar:GetWidth(), 160, "through SetSize too")
+	check(math.abs(mod.anchor:GetWidth() - 176) < 0.01, "the handle covers the bar's scaled width")
+	for _ = 1, 30 do mod:StepScale(-1) end
+	eq(mod.db.scale, 0.5, "scale stops at 50%")
+	for _ = 1, 40 do mod:StepWidth(1) end
+	eq(mod.db.width, 400, "width stops at 400")
+	mod:Set("scale", 1.1)
+	mod:Set("width", 160)
+
+	-- A protected bar in combat waits for combat to end (a guard: retail's isn't protected).
+	bar.protected = true
+	stub.inCombat = true
+	stub.placeTargetCastBar("enemy")
+	eq(select(2, bar:GetPoint()), TargetFrame, "a protected bar is left alone in combat")
+	stub.inCombat = false
+	stub.fire("PLAYER_REGEN_ENABLED")
+	eq(select(2, bar:GetPoint()), mod.anchor, "and taken back when combat ends")
+	bar.protected = nil
+
+	EventRegistry:TriggerEvent("EditMode.Exit")
+	EditModeManagerFrame:Hide()
+	check(not panel:IsShown(), "the panel hides when Edit Mode closes")
+	check(not mod.handle:IsShown(), "and so does the handle")
+
+	-- Off: everything goes back to Blizzard's last values; on again re-applies.
+	mod:SetWanted(false)
+	eq(select(2, bar:GetPoint()), TargetFrame, "turning it off gives the bar back to Blizzard's place")
+	eq(select(5, bar:GetPoint()), 7, "its last one, for the enemy target")
+	eq(bar:GetScale(), 1, "Blizzard's scale")
+	eq(bar:GetWidth(), 150, "and Blizzard's width")
+	stub.placeTargetCastBar("player")
+	eq(select(5, bar:GetPoint()), -42, "and Blizzard's next placement stands")
+	mod:SetWanted(true)
+	eq(select(2, bar:GetPoint()), mod.anchor, "turning it on again re-applies the position")
+	eq(bar:GetScale(), 1.1, "and the scale")
+
+	-- Settings pane and resets.
+	local host = CreateFrame("Frame", nil, UIParent)
+	mod:BuildSettings(host)
+	check(mod.statusLabel:GetText():find("pinned"), "settings say the bar is pinned")
+	check(mod.scaleValue:GetText():find("110%%"), "and show the scale")
+	check(mod.widthValue:GetText():find("160"), "and the width")
+	mod.resetPositionButton:Click()
+	eq(mod.db.point, nil, "Reset position forgets the position")
+	eq(select(2, bar:GetPoint()), TargetFrame, "and the bar goes back to Blizzard's place")
+	eq(bar:GetScale(), 1.1, "but keeps the scale")
+	stub.placeTargetCastBar("friendly")
+	eq(select(5, bar:GetPoint()), -20, "Blizzard places it again")
+	eq(bar:GetScale(), 1.1, "while the scale is still held")
+	check(mod.statusLabel:GetText():find("Blizzard"), "and settings say so")
+	mod.resetSizeButton:Click()
+	eq(mod.db.scale, nil, "Reset size forgets the scale")
+	eq(mod.db.width, nil, "and the width")
+	eq(bar:GetScale(), 1, "Blizzard's scale is back")
+	eq(bar:GetWidth(), 150, "and Blizzard's width")
+	eq(real.Compat.IsTargetCastBarHeld(), false, "and nothing is held any more")
+	check(mod.scaleValue:GetText():find("default"), "settings show the defaults")
+
+	mod:SetWanted(false)
+	stub.placeTargetCastBar("enemy")
+	bar:Hide()
+	_G.DyrutilitiesCharDB = savedDB
+end)
+
+suite("module: target cast bar, missing bar", function()
+	local savedDB = _G.DyrutilitiesCharDB
+	_G.DyrutilitiesCharDB = nil
+	local bar, frame = _G.TargetFrameSpellBar, _G.TargetFrame
+	_G.TargetFrameSpellBar, _G.TargetFrame = nil, nil
+	local real = {}
+	for _, path in ipairs(CORE) do loadFile(path)("Dyrutilities", real) end
+	loadFile("Modules/TargetCastBar/TargetCastBar.lua")("Dyrutilities", real)
+	for _, path in ipairs(UI) do loadFile(path)("Dyrutilities", real) end
+	stub.fire("ADDON_LOADED", "Dyrutilities")
+	local mod = real.modules.targetcastbar
+	local available, reason = mod:IsAvailable()
+	eq(available, false, "with no target cast bar the feature is unavailable")
+	check(reason and reason:find("cast bar"), "and says why")
+	eq(mod:SetWanted(true), false, "and refuses to start")
+	_G.TargetFrameSpellBar, _G.TargetFrame = bar, frame
+	_G.DyrutilitiesCharDB = savedDB
+end)
+
+suite("probe: target cast bar", function()
+	local probe = SlashCmdList.DYRUTILITIESPROBE
+	local bar = TargetFrameSpellBar
+	stub.reset()
+	stub.placeTargetCastBar("enemy")
+	probe("castbar")
+	local record = DyrutilitiesProbeDB.castbar
+	check(record and record.survey, "the survey is saved")
+	eq(record.survey.targetFrameSpellBarGlobal, true, "it finds TargetFrameSpellBar")
+	eq(record.survey.sameFrame, true, "and that it is TargetFrame.spellbar")
+	check(record.survey.target:find("enemy:yes"), "and reads the target's kind")
+	check(stub.chatMatches("Target cast bar"), "and prints")
+
+	probe("castbar nonsense")
+	check(stub.chatMatches("Unknown castbar probe"), "an unknown castbar subcommand is reported")
+
+	probe("castbar watch")
+	stub.placeTargetCastBar("friendly")
+	local logged = false
+	for _, line in ipairs(record.log) do if line:find("SetPoint%(TOPLEFT") then logged = true end end
+	check(logged, "watch logs Blizzard's SetPoint with its arguments")
+	probe("castbar watch")
+	check(stub.chatMatches("Stopped watching"), "and a second watch stops it")
+
+	probe("castbar move")
+	local anchor = _G.DyrutilitiesProbeCastBarAnchor
+	eq(select(2, bar:GetPoint()), anchor, "move holds the bar to the test box")
+	stub.placeTargetCastBar("player")
+	eq(select(2, bar:GetPoint()), anchor, "against Blizzard's placement")
+	eq(bar:GetScale(), 1.3, "scaled for the test")
+	stub.runTimers()
+	eq(select(2, bar:GetPoint()), TargetFrame, "when it ends the bar goes back")
+	eq(bar:GetScale(), 1, "at its own scale")
+	check(record.move and record.move.reanchors >= 1, "and the result is saved")
+	stub.placeTargetCastBar("enemy")
+	eq(select(2, bar:GetPoint()), TargetFrame, "afterwards the probe's hooks are inert")
+	bar:Hide()
 end)
 
 --------------------------------------------------------------------------------

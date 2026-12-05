@@ -70,7 +70,7 @@ Positions are saved per character (SPEC F-1.4).
 
 | File | Role |
 |---|---|
-| `LootFramePositions.lua` | Registration, the two anchors and their handles, the Edit Mode panel, the settings pane |
+| `LootFramePositions.lua` | Registration, the two anchors and their handles, its two rows in the shared Edit Mode panel, the settings pane |
 
 ### How it works
 
@@ -94,9 +94,11 @@ So an unmoved kind never touches Blizzard's frames.
 
 **Edit Mode** has no addon registration route (COMPAT_FINDINGS, "Edit Mode").
 The module listens through `Compat.OnEditMode`, which uses the
-`EditMode.Enter` / `EditMode.Exit` EventRegistry callbacks. On enter, the
-panel `DyrutilitiesEditModePanel` is anchored below `EditModeManagerFrame`
-and shown with the ticked handles. On exit, both are hidden. The callbacks
+`EditMode.Enter` / `EditMode.Exit` EventRegistry callbacks. Its two
+checkboxes are rows in the shared panel `DyrutilitiesEditModePanel`
+(`Core/EditModePanel.lua`, D-26), which other features add rows to as well.
+On enter, the panel is anchored below `EditModeManagerFrame` and shown with
+the rows of every feature that is on, and the ticked handles show. On exit, both are hidden. The callbacks
 are registered once and check `running`, so a stopped module ignores them.
 
 **Roll prompts.** `GroupLootContainer` is a managed frame in Blizzard's

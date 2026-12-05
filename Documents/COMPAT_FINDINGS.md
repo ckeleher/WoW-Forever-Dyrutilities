@@ -206,3 +206,22 @@ combat, with nothing enchanted, wearing a two-hand sword and a bow.
 
 Still unmeasured: an enchanted item's link, an off-hand item, and whether any
 of these turn secret in combat.
+
+## Target cast bar (feature F-3, Target Cast Bar)
+
+**Nothing measured yet.** `/dyruprobe castbar` (survey, then `watch`, then
+`move`) answers these. "Assumed" is retail 12.x behaviour, not tested on
+Forever.
+
+| Question | Assumed | Observed |
+|---|---|---|
+| The bar is `TargetFrameSpellBar`, the same frame as `TargetFrame.spellbar` | Yes | |
+| It is protected | No | |
+| Blizzard re-places it per target (friendly, enemy, player) through its own `SetPoint` | Yes, by aura rows | |
+| Which function does the placing, and when (`watch`'s caller column) | `AdjustPosition` or the target frame's aura update | |
+| A post-hook on the bar's `SetPoint` can hold it on our frame for every target (`move`: HELD per cast) | Yes | |
+| Holding it in combat raises a blocked action | No | |
+| Blizzard sets its scale or width again during play (`move`'s counts) | Rarely or never | |
+| A wider bar still looks right (its pieces stretch) | Unknown | |
+| Anything anchors to the bar | Nothing protected | |
+

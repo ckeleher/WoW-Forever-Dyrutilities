@@ -55,6 +55,7 @@ were chosen to keep moving and are open to change. Confirm or overturn them.
 | D-23 | Package contents | One `Dyrutilities/` folder: the TOC, the files it loads, `LICENSE`. No module READMEs | User | 29 Nov 2026 |
 | D-24 | Distribution | GitHub releases, installed by hand (`INSTALL.md`). CurseForge undecided | User | 29 Nov 2026 |
 | D-25 | Release mechanics | Tags `vX.Y.Z`, asset `Dyrutilities-X.Y.Z.zip`, 0.x published as normal releases (not pre-releases), so the "latest release" link works. First release is 0.1.0 | **Claude default** | 29 Nov 2026 |
+| D-26 | Edit Mode panel shared between features | One "Dyrutilities" panel under Edit Mode's window (`Core/EditModePanel.lua`). Each feature adds its checkboxes to it; a feature's rows show only while it is on, and the panel only while at least one row does | User (shared panel); Claude (rows hidden while a feature is off), to confirm | 4 Dec 2026 |
 
 ---
 
@@ -92,6 +93,7 @@ Dyrutilities/
 │   ├── DB.lua          the per-character SavedVariables
 │   ├── Module.lua      submodule registry and lifecycle
 │   ├── Widgets.lua     shared UI primitives
+│   ├── EditModePanel.lua  the Dyrutilities panel under Edit Mode's window (D-26)
 │   └── Core.lua        bootstrap, slash commands, compartment entry
 ├── UI/
 │   ├── MainWindow.lua  the primary menu
@@ -319,6 +321,7 @@ addon fails to load.
 | `/dyruprobe lootframes [move \| managed \| simulate \| alertanchor \| watch \| timing]` | Loot roll and alert frames (§11): which exist, their anchors, parents, protection and layout-manager flags. `move`: temporarily moves them, shows a preview alert, reports whether Blizzard re-anchors them, restores them. `managed`: the bottom managed stack and what anchors to the roll container. `simulate`: shows the empty roll container to see how the stack lays it out. `alertanchor`: tests `AlertFrame:SetBaseAnchorFrame`. `watch`: records where real roll frames appear. `timing`: when Blizzard's loot roll code appeared during this load |
 | `/dyruprobe editmode [watch]` | Can an addon take part in Edit Mode? `Enum.EditModeSystem`, `C_EditMode`, the manager frame's API and registered systems. `watch` reports Edit Mode enter/exit callbacks and shows a test overlay while Edit Mode is open |
 | `/dyruprobe enchants` | Equipped gear (§11, F-2): each slot's ID, raw item link, the link's enchant field, quality, equip location and item class, each checked for secrecy; the player's level and its secrecy; the ranged slot's existence; the events and tooltip method the feature needs; whether a sample of the enchant spell and item IDs (from Wowhead's Forever data) resolve to names. Saved to `DyrutilitiesProbeDB.enchants` |
+| `/dyruprobe castbar [watch \| move \| clear]` | The target's cast bar (§11, F-3): its frame, parent, anchors, size, scale, fields, placement methods on it and on `TargetFrame`, related globals, its pieces, what anchors to it, Edit Mode's cast bar settings. `watch`: every call that moves or sizes the bar, with its caller and the target's kind. `move`: holds the bar in a test box for two minutes, scaled and widened, as the feature does, and reports whether each cast stayed put and how often Blizzard re-placed or re-sized it. Saved to `DyrutilitiesProbeDB.castbar` |
 | `/dyruprobe dump` | Re-print the last survey |
 
 Every new feature that leans on an unverified API adds a probe subcommand
@@ -432,3 +435,25 @@ Find the player's own equipped gear that could carry an enchant but has none.
 | F-2.19 | Order | Enchanting first, by required skill, then the other sources by required level, both high to low (changed from low to high on 28 Nov 2026 at the user's request). The list goes through a filter-and-sort pipeline (`M.enchantFilters`, `M.SortEnchants`) so smarter, character-aware filtering can be added later without reshaping the data | User (order); Claude (pipeline) |
 | F-2.20 | Raid content | Forever's raids aren't released yet. Raid-sourced entries are tagged, and hidden unless "Show raid enchants" is ticked in the enchant window (unticked by default) | Claude default, to confirm |
 | F-2.21 | Window behaviour | One shared window, placed beside the finder. Clicking another row's button switches it to that item; clicking the same one again closes it. It scrolls with the mouse wheel and closes with the finder | User (shared window); Claude (details) |
+
+### F-3 Target Cast Bar (in development, 4 Dec 2026)
+
+Module: `Modules/TargetCastBar/` (see its README). Rests on
+`/dyruprobe castbar`, **not yet run in game**.
+
+The target's cast bar appears in a different place for a friendly NPC, an
+enemy and a player, and overlaps other UI. The feature holds it at one point
+for every kind of target.
+
+| # | Question | Outcome | By |
+|---|---|---|---|
+| F-3.1 | How the player places it | **Edit Mode handle**, as F-1: a "Target Cast Bar" box in the Dyrutilities panel under Edit Mode's window, which becomes shared (D-26) | User |
+| F-3.2 | What else it controls | Position, **scale and width** | User |
+| F-3.3 | Which cast bars | **Target only** (not focus, not the player's) | User |
+| F-3.4 | How the bar is held | Post-hooks on the bar's own `SetPoint` / `SetAllPoints` / `SetParent` / `SetScale` / `SetWidth` / `SetSize` put ours back after any change, whoever makes it. Blizzard's placement code is not wrapped. Blizzard's latest values are remembered and handed back on stopping | Claude default, to confirm by `/dyruprobe castbar move` |
+| F-3.5 | Where on the handle | The bar's CENTER on the handle's CENTER, so scale doesn't shift it | Claude default, to confirm |
+| F-3.6 | Scale and width ranges | Scale 50%–200% in 10% steps; width 80–400 in steps of 10 (unscaled); − / + buttons in `/dyru`. Each starts from Blizzard's value | Claude default, to confirm |
+| F-3.7 | Resetting | Two buttons in `/dyru`: **Reset position** and **Reset size** (scale and width) | Claude default, to confirm |
+| F-3.8 | With nothing saved | Nothing of Blizzard's is touched (as F-1). The handle starts where the bar is | Claude default, to confirm |
+| F-3.9 | The handle's checkbox starts | Unticked (as F-1.7) | Claude default, to confirm |
+| F-3.10 | A protected bar in combat | Wait for combat to end. A guard only: retail's bar is not protected | Claude default, to confirm |

@@ -42,6 +42,14 @@
 --                              each slot's ID, raw link, enchant field, quality,
 --                              equip location and class, all secrecy-checked;
 --                              the player's level. Saved to DyrutilitiesProbeDB.enchants
+--   /dyruprobe castbar         the target's cast bar, for Target Cast Bar (SPEC
+--                              F-3): its frame, anchors, what Blizzard calls to
+--                              place it, its pieces. Saved to DyrutilitiesProbeDB.castbar
+--   /dyruprobe castbar watch   report every call that moves or sizes the bar,
+--                              with its caller and the target's kind. Again to stop
+--   /dyruprobe castbar move    hold the bar in a test box for 2 minutes, scaled
+--                              and widened; reports whether each cast stayed put
+--   /dyruprobe castbar clear   empty the recorded log
 --   /dyruprobe dump            re-print the last survey's verdicts
 --
 -- Adding a probe: a local function, a line in the dispatcher at the bottom, a
@@ -1279,6 +1287,352 @@ local function enchantsProbe()
 	out("Check by eye: is the enchant field non-zero exactly on the items you know are enchanted?")
 end
 
+--------------------------------------------------------------------------------
+-- Target cast bar (SPEC §11, F-3)
+--
+-- The target's cast bar lands in a different place for a friendly NPC, an
+-- enemy and a player. Questions: which frame it is, what Blizzard calls to
+-- place it (and when), whether a frame of ours can hold it in one place against
+-- that, and whether its scale and width can be changed and stay changed.
+--
+-- Survey reads only. `watch` and `move` install post-hooks on the bar's own
+-- methods; hooks cannot be removed, so they go inert behind flags and a
+-- /reload clears them.
+--------------------------------------------------------------------------------
+
+local CASTBAR_LOG_MAX = 300
+local CASTBAR_MOVE_SECONDS = 120
+local CASTBAR_HOOKED_METHODS = { "SetPoint", "SetAllPoints", "SetWidth", "SetSize", "SetScale", "SetParent" }
+local CASTBAR_FIELDS = {
+	"unit", "showCastbar", "castBarOnSide", "isInEditMode", "look", "showTradeSkills",
+	"showShield", "iconWhenNoninterruptible", "attachedToSystem", "auraRows",
+}
+
+local function castBar()
+	local bar = _G.TargetFrameSpellBar
+	if type(bar) ~= "table" and type(_G.TargetFrame) == "table" then bar = _G.TargetFrame.spellbar end
+	if type(bar) == "table" and type(bar.GetObjectType) == "function" then return bar end
+	return nil
+end
+
+--- What kind of unit the target is, every read checked for secrecy.
+local function targetKind()
+	if type(UnitExists) ~= "function" then return "UnitExists absent" end
+	local ok, exists = pcall(UnitExists, "target")
+	if not ok then return "UnitExists errored" end
+	if isSecret(exists) then return "UnitExists secret" end
+	if not exists then return "no target" end
+	local parts = {}
+	local function flag(label, fn, ...)
+		if type(fn) ~= "function" then parts[#parts + 1] = label .. ":absent" return end
+		local okF, value = pcall(fn, ...)
+		if not okF then
+			parts[#parts + 1] = label .. ":error"
+		elseif isSecret(value) then
+			parts[#parts + 1] = label .. ":secret"
+		else
+			parts[#parts + 1] = label .. ":" .. (value and "yes" or "no")
+		end
+	end
+	flag("player", UnitIsPlayer, "target")
+	flag("enemy", UnitCanAttack, "player", "target")
+	flag("friend", UnitIsFriend, "player", "target")
+	return table.concat(parts, " ")
+end
+
+--- The nearest caller outside this file, from a hook.
+local function caller()
+	if type(debugstack) ~= "function" then return "(no debugstack)" end
+	local ok, stack = pcall(debugstack, 2, 8, 0)
+	if not ok or type(stack) ~= "string" then return "(debugstack failed)" end
+	for line in stack:gmatch("[^\n]+") do
+		if not line:find("Dyrutilities_Probe") and not line:find("%[C%]") then
+			return (line:gsub("^%s+", ""):gsub("Interface[/\\]AddOns[/\\]", ""):sub(1, 140))
+		end
+	end
+	return "(only C or probe frames on the stack)"
+end
+
+local function barState(bar)
+	return string.format("points %s | size %s | scale %s | shown %s",
+		pointsText(readPoints(bar)), ask(bar, "GetSize"), ask(bar, "GetScale"), ask(bar, "IsShown"))
+end
+
+local function castBarRecord()
+	DyrutilitiesProbeDB.castbar = DyrutilitiesProbeDB.castbar or {}
+	local record = DyrutilitiesProbeDB.castbar
+	record.log = record.log or {}
+	return record
+end
+
+local function castBarLog(line, quiet)
+	local record = castBarRecord()
+	if #record.log >= CASTBAR_LOG_MAX then table.remove(record.log, 1) end
+	record.log[#record.log + 1] = date("%H:%M:%S") .. " " .. line
+	if not quiet then out(line) end
+end
+
+-- One set of hooks serves both `watch` and `move`.
+local castBarHooks = { installed = false, watching = false, printed = 0 }
+local castBarMove = nil   -- { anchor, scale, width, holding, reanchors, held, lost, ... } while `move` runs
+
+local function holdCastBar(bar)
+	local move = castBarMove
+	if not move or not move.holding or move.placing then return end
+	move.placing = true
+	pcall(bar.ClearAllPoints, bar)
+	pcall(bar.SetPoint, bar, "CENTER", move.anchor, "CENTER", 0, 0)
+	move.placing = false
+	move.reanchors = move.reanchors + 1
+end
+
+local function installCastBarHooks(bar)
+	if castBarHooks.installed then return true end
+	if type(hooksecurefunc) ~= "function" then return false end
+	for _, method in ipairs(CASTBAR_HOOKED_METHODS) do
+		if type(bar[method]) == "function" then
+			hooksecurefunc(bar, method, function(_, ...)
+				local ours = castBarMove and castBarMove.placing
+				if castBarHooks.watching and not ours then
+					local args = {}
+					for i = 1, math.min(select("#", ...), 5) do args[i] = show((select(i, ...))) end
+					local line = string.format("%s(%s) from %s [target %s]", method,
+						table.concat(args, ", "), caller(), targetKind())
+					castBarHooks.printed = castBarHooks.printed + 1
+					castBarLog(line, castBarHooks.printed > 40)
+				end
+				if not ours and (method == "SetPoint" or method == "SetAllPoints" or method == "SetParent") then
+					holdCastBar(bar)
+				end
+				if castBarMove and castBarMove.holding and not ours then
+					if method == "SetScale" then castBarMove.scaleResets = castBarMove.scaleResets + 1 end
+					if method == "SetWidth" or method == "SetSize" then
+						castBarMove.widthResets = castBarMove.widthResets + 1
+					end
+				end
+			end)
+		end
+	end
+	-- Snapshots when a cast actually shows, and when the target changes.
+	local events = CreateFrame("Frame")
+	for _, event in ipairs({ "PLAYER_TARGET_CHANGED", "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_CHANNEL_START",
+		"UNIT_SPELLCAST_EMPOWER_START" }) do
+		if eventExists(event) then events:RegisterEvent(event) end
+	end
+	events:SetScript("OnEvent", function(_, event, unit)
+		if event ~= "PLAYER_TARGET_CHANGED" and unit ~= "target" then return end
+		if not castBarHooks.watching and not (castBarMove and castBarMove.holding) then return end
+		C_Timer.After(0.05, function()
+			local line = event .. " [target " .. targetKind() .. "] " .. barState(bar)
+			local move = castBarMove
+			if move and move.holding and event ~= "PLAYER_TARGET_CHANGED" then
+				local first = readPoints(bar)[1]
+				local held = first and first[2] == move.anchor
+				if held then move.held = move.held + 1 else move.lost = move.lost + 1 end
+				line = line .. (held and " |cff40ff40HELD|r" or " |cffff5555NOT HELD|r")
+					.. " scale now " .. ask(bar, "GetScale") .. ", width now " .. ask(bar, "GetWidth")
+			end
+			castBarLog(line)
+		end)
+	end)
+	castBarHooks.installed = true
+	return true
+end
+
+local function castBarSurvey(bar, record)
+	header("Target cast bar")
+	record.survey = {}
+	local survey = record.survey
+	survey.targetFrameSpellBarGlobal = type(_G.TargetFrameSpellBar) == "table"
+	survey.targetFrameSpellbarField = type(_G.TargetFrame) == "table" and type(_G.TargetFrame.spellbar) == "table"
+	survey.sameFrame = survey.targetFrameSpellBarGlobal and survey.targetFrameSpellbarField
+		and _G.TargetFrameSpellBar == _G.TargetFrame.spellbar
+	out("  TargetFrameSpellBar global:", yn(survey.targetFrameSpellBarGlobal),
+		" TargetFrame.spellbar:", yn(survey.targetFrameSpellbarField), " same frame:", yn(survey.sameFrame))
+	if not bar then
+		out("  |cffff5555No target cast bar found.|r Try /dyruprobe globals [Ss]pell[Bb]ar")
+		return
+	end
+
+	survey.bar = survey.targetFrameSpellBarGlobal and describeFrame("TargetFrameSpellBar")
+		or { points = pointsText(readPoints(bar)), parent = ask(bar, "GetParent"), protected = ask(bar, "IsProtected") }
+	survey.targetFrame = describeFrame("TargetFrame")
+	survey.target = targetKind()
+	out("  target now:", survey.target)
+
+	survey.fields = {}
+	for _, key in ipairs(CASTBAR_FIELDS) do survey.fields[key] = show(bar[key]) end
+	local fieldText = {}
+	for _, key in ipairs(CASTBAR_FIELDS) do fieldText[#fieldText + 1] = key .. "=" .. survey.fields[key] end
+	out("  fields:", table.concat(fieldText, " "))
+
+	survey.barMethods = functionMembers(bar, "[Pp]osition")
+	for _, pattern in ipairs({ "[Aa]nchor", "[Ll]ook", "[Aa]djust", "[Ww]idth", "[Ss]cale", "[Ss]ide", "[Ll]ayout" }) do
+		for _, name in ipairs(functionMembers(bar, pattern)) do survey.barMethods[#survey.barMethods + 1] = name end
+	end
+	out("  bar methods (position/anchor/look/adjust/width/scale/side/layout):",
+		#survey.barMethods > 0 and table.concat(survey.barMethods, ", ") or "none")
+	survey.targetFrameMethods = {}
+	if type(_G.TargetFrame) == "table" then
+		for _, pattern in ipairs({ "[Ss]pell[Bb]ar", "[Cc]ast", "[Aa]ura[Pp]osition", "UpdateAuras", "[Ll]ayout" }) do
+			for _, name in ipairs(functionMembers(_G.TargetFrame, pattern)) do
+				survey.targetFrameMethods[#survey.targetFrameMethods + 1] = name
+			end
+		end
+	end
+	out("  TargetFrame methods (spellbar/cast/aura position/layout):",
+		#survey.targetFrameMethods > 0 and table.concat(survey.targetFrameMethods, ", ") or "none")
+
+	survey.globals = {}
+	for _, pattern in ipairs({ "[Ss]pell[Bb]ar", "^Target_", "CastingBar", "CastBar" }) do
+		local names = globalNames(pattern)
+		survey.globals[pattern] = names
+		local shown = {}
+		for i = 1, math.min(#names, 25) do shown[i] = names[i] end
+		out(" ", pattern, "->", #names > 0 and (table.concat(shown, ", ") .. (#names > 25 and " ..." or ""))
+			or "|cff808080none|r")
+	end
+
+	-- Its pieces: if they have fixed widths, a wider bar may look wrong.
+	survey.children = {}
+	local okC, children = pcall(function() return { bar:GetChildren() } end)
+	if okC then
+		for _, child in ipairs(children) do
+			survey.children[#survey.children + 1] = frameName(child) .. " " .. ask(child, "GetSize")
+		end
+	end
+	survey.regions = {}
+	local okR, regions = pcall(function() return { bar:GetRegions() } end)
+	if okR then
+		for _, region in ipairs(regions) do
+			local key
+			for k, v in pairs(bar) do if v == region and type(k) == "string" then key = k break end end
+			survey.regions[#survey.regions + 1] = (key or frameName(region)) .. " " .. ask(region, "GetSize")
+				.. " pts:" .. ask(region, "GetNumPoints")
+		end
+	end
+	out("  children:", #survey.children > 0 and table.concat(survey.children, "; ") or "none")
+	out("  regions:", #survey.regions > 0 and table.concat(survey.regions, "; ") or "none")
+
+	local parent = bar.GetParent and bar:GetParent()
+	local siblings = {}
+	if parent and type(parent.GetChildren) == "function" then
+		local okS, list = pcall(function() return { parent:GetChildren() } end)
+		if okS then siblings = list end
+	end
+	survey.anchoredToBar = framesAnchoredTo(bar, siblings)
+	out("  frames anchored to the bar:", #survey.anchoredToBar > 0 and table.concat(survey.anchoredToBar, ", ")
+		or "none")
+
+	survey.editModeSettings = {}
+	local setting = _G.Enum and _G.Enum.EditModeUnitFrameSetting
+	if type(setting) == "table" then
+		for key, value in pairs(setting) do
+			if type(key) == "string" and key:find("[Cc]ast") then
+				survey.editModeSettings[#survey.editModeSettings + 1] = key .. "=" .. show(value)
+			end
+		end
+		table.sort(survey.editModeSettings)
+	end
+	out("  Edit Mode unit frame cast settings:", #survey.editModeSettings > 0
+		and table.concat(survey.editModeSettings, ", ") or "none")
+	out("Next: |cffffcc00/dyruprobe castbar watch|r, then target casters of each kind.")
+end
+
+local function castBarWatch(bar)
+	if not installCastBarHooks(bar) then out("|cffff5555hooksecurefunc is absent.|r") return end
+	castBarHooks.watching = not castBarHooks.watching
+	if not castBarHooks.watching then
+		out("Stopped watching. The log is in DyrutilitiesProbeDB.castbar.log; /reload to write it.")
+		return
+	end
+	castBarHooks.printed = 0
+	castBarLog("watch started [target " .. targetKind() .. "] " .. barState(bar))
+	out("Watching the target cast bar. Target a casting |cffffcc00enemy|r, a casting |cffffcc00friendly NPC|r")
+	out("and a casting |cffffcc00player|r. Each call that moves or sizes the bar is reported with its")
+	out("caller (the first 40 in chat, all in the log). Again to stop; /reload to save.")
+end
+
+local function castBarMoveTest(bar, record)
+	if castBarMove then out("A move test is already running.") return end
+	if InCombatLockdown() then out("Out of combat, please: the test starts by moving the bar.") return end
+	if not installCastBarHooks(bar) then out("|cffff5555hooksecurefunc is absent.|r") return end
+
+	local original = {
+		points = readPoints(bar),
+		scale = select(2, pcall(bar.GetScale, bar)),
+		width = select(2, pcall(bar.GetWidth, bar)),
+	}
+	local anchor = CreateFrame("Frame", "DyrutilitiesProbeCastBarAnchor", UIParent)
+	anchor:SetSize(260, 40)
+	anchor:SetPoint("CENTER", UIParent, "CENTER", 0, -180)
+	anchor:SetFrameStrata("BACKGROUND")
+	local bg = anchor:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(anchor)
+	bg:SetColorTexture(0.1, 0.5, 1, 0.35)
+
+	castBarMove = { anchor = anchor, holding = true, reanchors = 0, held = 0, lost = 0,
+		scaleResets = 0, widthResets = 0 }
+	holdCastBar(bar)
+	castBarMove.reanchors = 0
+	-- Scale and width: set once, then count whether Blizzard sets them back.
+	local testWidth = (type(original.width) == "number" and not isSecret(original.width))
+		and original.width + 60 or nil
+	castBarMove.placing = true
+	local okScale, scaleErr = pcall(bar.SetScale, bar, 1.3)
+	local okWidth, widthErr = true, nil
+	if testWidth then okWidth, widthErr = pcall(bar.SetWidth, bar, testWidth) end
+	castBarMove.placing = false
+	castBarLog("move started: anchored to the blue box, scale 1.3 " .. (okScale and "set" or ("failed " .. tostring(scaleErr)))
+		.. ", width " .. tostring(testWidth) .. " " .. (okWidth and "set" or ("failed " .. tostring(widthErr))))
+	out("For " .. CASTBAR_MOVE_SECONDS .. " seconds the target's cast bar should appear in the |cff66aaffblue box|r")
+	out("below the centre of the screen, a little bigger and wider than usual. Target a casting")
+	out("enemy, friendly NPC and player; try one in combat too. Each cast reports HELD or NOT HELD.")
+
+	C_Timer.After(CASTBAR_MOVE_SECONDS, function()
+		local move = castBarMove
+		move.holding = false
+		move.placing = true
+		restorePoints(bar, original.points)
+		if type(original.scale) == "number" then pcall(bar.SetScale, bar, original.scale) end
+		if type(original.width) == "number" then pcall(bar.SetWidth, bar, original.width) end
+		move.placing = false
+		local adjusted = "no AdjustPosition"
+		if type(bar.AdjustPosition) == "function" then
+			local ok, err = pcall(bar.AdjustPosition, bar)
+			adjusted = ok and "AdjustPosition ran" or ("AdjustPosition errored: " .. tostring(err))
+		end
+		anchor:Hide()
+		record.move = {
+			reanchors = move.reanchors, held = move.held, lost = move.lost,
+			scaleResets = move.scaleResets, widthResets = move.widthResets,
+			restored = barState(bar), adjusted = adjusted, blocked = #blocked,
+		}
+		castBarLog(string.format("move ended: Blizzard re-placed it %d times (each undone), casts held %d, "
+			.. "not held %d; Blizzard set scale %d times, width %d times; %s. Restored: %s",
+			move.reanchors, move.held, move.lost, move.scaleResets, move.widthResets, adjusted, barState(bar)))
+		out("Blocked actions so far (all probes):", #blocked, "  /reload to save the results.")
+		castBarMove = nil
+	end)
+end
+
+local CASTBAR_USAGE = "Usage: /dyruprobe castbar [watch | move | clear]"
+
+local function castBarProbe(arg)
+	local sub = ((arg or ""):match("^(%S*)") or ""):lower()
+	local record = castBarRecord()
+	local bar = castBar()
+	if sub == "" then castBarSurvey(bar, record) out(CASTBAR_USAGE) return end
+	if sub == "clear" then record.log = {} out("Cast bar log emptied.") return end
+	if sub ~= "watch" and sub ~= "move" then
+		out("|cffff5555Unknown castbar probe '" .. sub .. "'.|r")
+		out(CASTBAR_USAGE)
+		return
+	end
+	if not bar then out("|cffff5555No target cast bar found.|r Run /dyruprobe castbar first.") return end
+	if sub == "watch" then castBarWatch(bar) else castBarMoveTest(bar, record) end
+end
+
 local function dump()
 	local record = DyrutilitiesProbeDB.survey
 	if not record then
@@ -1295,7 +1649,7 @@ end
 
 local function usage()
 	out("Usage: |cffffcc00/dyruprobe|r [survey | settings | compartment | globals <pattern> | ns <Name> | "
-		.. "lootframes [move] | editmode [watch] | enchants | dump]")
+		.. "lootframes [move] | editmode [watch] | enchants | castbar [watch | move] | dump]")
 end
 
 SLASH_DYRUTILITIESPROBE1 = "/dyruprobe"
@@ -1321,6 +1675,8 @@ SlashCmdList["DYRUTILITIESPROBE"] = function(input)
 		editModeProbe(rest)
 	elseif cmd == "enchants" then
 		enchantsProbe()
+	elseif cmd == "castbar" then
+		castBarProbe(rest)
 	elseif cmd == "dump" then
 		dump()
 	else
