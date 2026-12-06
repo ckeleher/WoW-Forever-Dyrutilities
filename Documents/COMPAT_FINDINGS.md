@@ -227,16 +227,18 @@ Forever.
 
 ## Righteous Fury and Group Finder roles (feature F-4, Tank Role)
 
-**Nothing measured yet.** `/dyruprobe tankrole` (survey with Righteous Fury on
+Partly measured 5 Dec 2026 by the `buff-watcher` branch's `/dyruprobe buffs`
+(one manual reading: in Stratholme, grouped, out of combat, Righteous Fury on).
+The rest is for `/dyruprobe tankrole` (survey with Righteous Fury on
 and off, then `watch`, then `set` out of a queue and in one) answers these.
 "Assumed" is retail 12.x behaviour, not tested on Forever.
 
 | Question | Assumed | Observed |
 |---|---|---|
-| Righteous Fury is spell 25780 (vanilla's ID) | Probably | |
-| The player's own buffs are readable, not secret, out of combat (`GetAuraDataByIndex`) | Unknown: own health is secret | |
+| Righteous Fury is spell 25780 (vanilla's ID) | Probably | **Yes**, and known to the player |
+| The player's own buffs are readable, not secret, out of combat (`GetAuraDataByIndex`) | Unknown: own health is secret | **Yes**, even inside a dungeon: names, spell IDs and instance IDs all read. `C_Secrets.ShouldAurasBeSecret` said no, though a `Map` restriction was active. `GetSpellAuraSecrecy(25780)` is `2` (meaning unconfirmed) |
 | The same in combat | Unknown | |
-| `C_UnitAuras.GetPlayerAuraBySpellID` finds Righteous Fury | Yes | |
+| `C_UnitAuras.GetPlayerAuraBySpellID` finds Righteous Fury | Yes | **Yes** out of combat; also by name and by instance ID |
 | `UNIT_AURA` carries `addedAuras` / `removedAuraInstanceIDs`, readable | Yes | |
 | `UNIT_SPELLCAST_SUCCEEDED` gives a readable spell ID (fallback trigger) | Yes | |
 | `GetLFGRoles` / `SetLFGRoles` exist, readable | Yes | |
