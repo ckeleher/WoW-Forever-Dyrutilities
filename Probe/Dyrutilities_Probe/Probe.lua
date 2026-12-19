@@ -50,6 +50,15 @@
 --   /dyruprobe castbar move    hold the bar in a test box for 2 minutes, scaled
 --                              and widened; reports whether each cast stayed put
 --   /dyruprobe castbar clear   empty the recorded log
+--   /dyruprobe tankrole        Righteous Fury and Group Finder roles, for the
+--                              tank role feature (SPEC F-4): the spell, the
+--                              player's buffs and their secrecy, the roles, the
+--                              queue. Saved to DyrutilitiesProbeDB.tankrole
+--   /dyruprobe tankrole watch  report UNIT_AURA's payload, Righteous Fury casts
+--                              and role/queue events. Again to stop
+--   /dyruprobe tankrole set    set the roles to Tank only, read back twice, then
+--                              put the old roles back
+--   /dyruprobe tankrole clear  empty the recorded log
 --   /dyruprobe dump            re-print the last survey's verdicts
 --
 -- Adding a probe: a local function, a line in the dispatcher at the bottom, a
@@ -1633,6 +1642,331 @@ local function castBarProbe(arg)
 	if sub == "watch" then castBarWatch(bar) else castBarMoveTest(bar, record) end
 end
 
+--------------------------------------------------------------------------------
+-- Tank role (feature F-4): can the addon see Righteous Fury on the player,
+-- and can it set the Group Finder roles? Every read is secrecy-checked: the
+-- player's own health is secret even out of combat, so auras may be too.
+--------------------------------------------------------------------------------
+
+local RIGHTEOUS_FURY_IDS = { 25780 }   -- vanilla's ID; Forever's is unconfirmed
+local RIGHTEOUS_FURY_NAME = "Righteous Fury"
+local TANKROLE_LOG_MAX = 300
+local TANKROLE_SET_SECONDS = 5
+
+local TANKROLE_APIS = {
+	"C_UnitAuras.GetPlayerAuraBySpellID", "C_UnitAuras.GetAuraDataByIndex",
+	"C_UnitAuras.GetAuraDataBySpellName", "C_UnitAuras.GetAuraDataByAuraInstanceID",
+	"AuraUtil.ForEachAura", "UnitBuff", "UnitAura",
+	"C_Spell.GetSpellInfo", "C_Spell.GetSpellName", "IsPlayerSpell",
+	"GetLFGRoles", "SetLFGRoles", "GetLFGMode", "GetAvailableRoles", "UnitGetAvailableRoles",
+	"UnitSetRole", "UnitGroupRolesAssigned",
+}
+local TANKROLE_EVENTS = {
+	"UNIT_AURA", "UNIT_SPELLCAST_SUCCEEDED", "LFG_ROLE_UPDATE", "LFG_UPDATE",
+	"PLAYER_ROLES_ASSIGNED", "ROLE_CHANGED_INFORM",
+}
+
+local function tankRoleRecord()
+	DyrutilitiesProbeDB.tankrole = DyrutilitiesProbeDB.tankrole or {}
+	local record = DyrutilitiesProbeDB.tankrole
+	record.log = record.log or {}
+	return record
+end
+
+local function tankRoleLog(line)
+	local record = tankRoleRecord()
+	if #record.log >= TANKROLE_LOG_MAX then table.remove(record.log, 1) end
+	record.log[#record.log + 1] = date("%H:%M:%S") .. " " .. line
+	out(line)
+end
+
+local function inCombat()
+	return type(InCombatLockdown) == "function" and InCombatLockdown() and true or false
+end
+
+local function auraText(aura)
+	if isSecret(aura) then return "|cffff5555<secret aura table>|r" end
+	if type(aura) ~= "table" then return show(aura) end
+	return string.format("%s (spell %s, instance %s)", show(aura.name), show(aura.spellId), show(aura.auraInstanceID))
+end
+
+--- Whether an aura is Righteous Fury, by ID or by name. nil when neither can
+-- be read. Secret values are never compared: that can error.
+local function isRighteousFury(aura)
+	if type(aura) ~= "table" or isSecret(aura) then return nil end
+	local id, name = aura.spellId, aura.name
+	if not isSecret(id) and type(id) == "number" then
+		for _, rf in ipairs(RIGHTEOUS_FURY_IDS) do
+			if id == rf then return true end
+		end
+	end
+	if not isSecret(name) and name == RIGHTEOUS_FURY_NAME then return true end
+	if isSecret(id) and isSecret(name) then return nil end
+	return false
+end
+
+local function rfMark(aura)
+	local verdict = isRighteousFury(aura)
+	if verdict then return " |cff40ff40<- Righteous Fury|r" end
+	if verdict == nil then return " |cffff5555(can't tell)|r" end
+	return ""
+end
+
+--- Righteous Fury by the direct lookup the module would use: true, false, or
+-- a reason string.
+local function rfLookup()
+	local lookup = C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID
+	if type(lookup) ~= "function" then return "(no GetPlayerAuraBySpellID)" end
+	for _, id in ipairs(RIGHTEOUS_FURY_IDS) do
+		local ok, aura = pcall(lookup, id)
+		if not ok then return "error: " .. tostring(aura) end
+		if isSecret(aura) then return "secret" end
+		if aura ~= nil then return true end
+	end
+	return false
+end
+
+local function lfgRoles()
+	local ok, leader, tank, healer, dps = call(GetLFGRoles)
+	if not ok then return "(GetLFGRoles " .. tostring(leader) .. ")" end
+	return string.format("leader %s, tank %s, healer %s, damage %s", show(leader), show(tank), show(healer), show(dps))
+end
+
+--- Every Group Finder category the player is in, from LE_LFG_CATEGORY_* and
+-- Enum.LFGCategory, whichever exist.
+local function lfgQueue()
+	if type(GetLFGMode) ~= "function" then return "(no GetLFGMode)" end
+	local categories = {}
+	for key, value in pairs(_G) do
+		if type(key) == "string" and type(value) == "number" and key:find("^LE_LFG_CATEGORY_") then
+			categories[key:sub(17)] = value
+		end
+	end
+	if type(Enum) == "table" and type(Enum.LFGCategory) == "table" then
+		for key, value in pairs(Enum.LFGCategory) do
+			if type(value) == "number" then categories[tostring(key)] = value end
+		end
+	end
+	local parts, seen = {}, {}
+	for key, value in pairs(categories) do
+		if not seen[value] then
+			seen[value] = true
+			local ok, mode, submode = pcall(GetLFGMode, value)
+			if not ok then
+				parts[#parts + 1] = key .. "=error"
+			elseif mode ~= nil then
+				parts[#parts + 1] = key .. "=" .. show(mode) .. (submode ~= nil and ("/" .. show(submode)) or "")
+			end
+		end
+	end
+	if next(categories) == nil then return "(no LFG categories found)" end
+	table.sort(parts)
+	return #parts > 0 and table.concat(parts, " ") or "not queued"
+end
+
+--- The Dungeon Finder window's role checkboxes, to see whether the UI follows.
+local function roleBoxes()
+	local parts = {}
+	for _, role in ipairs({ "Tank", "Healer", "DPS" }) do
+		local button = _G["LFDQueueFrameRoleButton" .. role]
+		local check = type(button) == "table" and button.checkButton
+		if type(check) == "table" and type(check.GetChecked) == "function" then
+			local ok, value = pcall(check.GetChecked, check)
+			parts[#parts + 1] = role .. " " .. (ok and show(value) or "error")
+		else
+			parts[#parts + 1] = role .. " (no box)"
+		end
+	end
+	return table.concat(parts, ", ")
+end
+
+local function tankRoleSurvey(record)
+	header("Tank role (F-4)")
+	local survey = { timestamp = date("%Y-%m-%d %H:%M:%S"), inCombat = inCombat(), apis = {}, events = {},
+		spells = {}, auras = {} }
+	record.survey = survey
+
+	local okClass, _, classFile = call(UnitClass, "player")
+	survey.class = okClass and show(classFile) or "unreadable"
+	out("Class:", survey.class, " in combat:", yn(survey.inCombat))
+
+	for _, path in ipairs(TANKROLE_APIS) do survey.apis[path] = exists(path) end
+	for _, event in ipairs(TANKROLE_EVENTS) do survey.events[event] = eventExists(event) end
+	local missing = {}
+	for _, path in ipairs(TANKROLE_APIS) do if not survey.apis[path] then missing[#missing + 1] = path end end
+	out("APIs absent:", #missing > 0 and table.concat(missing, ", ") or "none")
+	missing = {}
+	for _, event in ipairs(TANKROLE_EVENTS) do if not survey.events[event] then missing[#missing + 1] = event end end
+	out("Events absent:", #missing > 0 and table.concat(missing, ", ") or "none")
+
+	-- The spell: does vanilla's ID name Righteous Fury here, and does the
+	-- player know it? A name lookup finds Forever's ID if it differs.
+	for _, id in ipairs(RIGHTEOUS_FURY_IDS) do
+		local okName, name = call(C_Spell and C_Spell.GetSpellName, id)
+		local okKnown, known = call(IsPlayerSpell, id)
+		survey.spells[id] = { name = okName and show(name) or "error", known = okKnown and show(known) or "error" }
+		out("Spell " .. id .. ":", survey.spells[id].name, " known:", survey.spells[id].known)
+	end
+	local okInfo, info = call(C_Spell and C_Spell.GetSpellInfo, RIGHTEOUS_FURY_NAME)
+	survey.byName = okInfo and (type(info) == "table" and show(info.spellID) or show(info)) or "error"
+	out("C_Spell.GetSpellInfo(\"" .. RIGHTEOUS_FURY_NAME .. "\") spell ID:", survey.byName)
+
+	-- The player's buffs, one by one.
+	local byIndex = C_UnitAuras and C_UnitAuras.GetAuraDataByIndex
+	if type(byIndex) == "function" then
+		for i = 1, 40 do
+			local ok, aura = pcall(byIndex, "player", i, "HELPFUL")
+			if not ok then
+				survey.auras[#survey.auras + 1] = "error: " .. tostring(aura)
+				out("  buff " .. i .. ": |cffff5555error|r", tostring(aura))
+				break
+			end
+			if aura == nil then break end
+			local line = auraText(aura) .. rfMark(aura)
+			survey.auras[#survey.auras + 1] = line
+			out("  buff " .. i .. ":", line)
+		end
+		out("Buffs read:", #survey.auras)
+	end
+
+	survey.lookup = tostring(rfLookup())
+	out("GetPlayerAuraBySpellID (Righteous Fury):", survey.lookup)
+	local okByName, aura = call(C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName, "player", RIGHTEOUS_FURY_NAME, "HELPFUL")
+	survey.lookupByName = okByName and auraText(aura) or tostring(aura)
+	out("GetAuraDataBySpellName:", survey.lookupByName)
+
+	survey.roles, survey.queue, survey.boxes = lfgRoles(), lfgQueue(), roleBoxes()
+	out("Group Finder roles:", survey.roles)
+	out("Queue:", survey.queue)
+	out("Dungeon Finder boxes:", survey.boxes)
+	local okAvail, a, b, c = call(GetAvailableRoles)
+	survey.available = okAvail and (show(a) .. ", " .. show(b) .. ", " .. show(c)) or tostring(a)
+	out("GetAvailableRoles (tank, healer, damage):", survey.available)
+
+	out("Run this with Righteous Fury on and off, and once in combat. Then try |cffffcc00watch|r and |cffffcc00set|r.")
+end
+
+-- `watch`: UNIT_AURA's payload, casts of Righteous Fury, role and queue events.
+local tankRoleWatcher = nil
+local tankRoleState = { instance = nil, lookup = nil }
+
+local function onTankRoleEvent(_, event, ...)
+	if event == "UNIT_AURA" then
+		local unit, info = ...
+		if unit ~= "player" then return end
+		if isSecret(info) then tankRoleLog("UNIT_AURA: |cffff5555payload is secret|r") return end
+		if type(info) ~= "table" then
+			tankRoleLog("UNIT_AURA: no payload (" .. show(info) .. ")")
+		else
+			if info.isFullUpdate then tankRoleLog("UNIT_AURA: full update") end
+			if isSecret(info.addedAuras) or isSecret(info.removedAuraInstanceIDs) then
+				tankRoleLog("UNIT_AURA: |cffff5555added or removed list is secret|r")
+				return
+			end
+			for _, aura in ipairs(info.addedAuras or {}) do
+				tankRoleLog("UNIT_AURA added: " .. auraText(aura) .. rfMark(aura))
+				if isRighteousFury(aura) and not isSecret(aura.auraInstanceID) then
+					tankRoleState.instance = aura.auraInstanceID
+				end
+			end
+			for _, id in ipairs(info.removedAuraInstanceIDs or {}) do
+				local isRf = tankRoleState.instance ~= nil and not isSecret(id) and id == tankRoleState.instance
+				tankRoleLog("UNIT_AURA removed: instance " .. show(id)
+					.. (isRf and " |cff40ff40<- Righteous Fury|r" or ""))
+				if isRf then tankRoleState.instance = nil end
+			end
+		end
+		local lookup = rfLookup()
+		if lookup ~= tankRoleState.lookup then
+			tankRoleLog("Lookup now says Righteous Fury: " .. tostring(lookup) .. " (combat " .. yn(inCombat()) .. ")")
+			tankRoleState.lookup = lookup
+		end
+	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+		local unit, _, spellID = ...
+		if unit ~= "player" then return end
+		if isSecret(spellID) then tankRoleLog("Cast: |cffff5555spell ID is secret|r") return end
+		local okName, name = call(C_Spell and C_Spell.GetSpellName, spellID)
+		name = okName and name or nil
+		local isRf = false
+		for _, id in ipairs(RIGHTEOUS_FURY_IDS) do if spellID == id then isRf = true end end
+		if isRf or (name and not isSecret(name) and name == RIGHTEOUS_FURY_NAME) then
+			tankRoleLog("Cast Righteous Fury: spell " .. show(spellID))
+		end
+	elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+		tankRoleLog(event == "PLAYER_REGEN_DISABLED" and "-- combat starts --" or "-- combat ends --")
+	else
+		tankRoleLog(event .. ": roles " .. lfgRoles() .. " | queue " .. lfgQueue())
+	end
+end
+
+local function tankRoleWatch()
+	if tankRoleWatcher then
+		tankRoleWatcher:UnregisterAllEvents()
+		tankRoleWatcher = nil
+		tankRoleLog("Watch stopped.")
+		return
+	end
+	tankRoleWatcher = CreateFrame("Frame")
+	tankRoleWatcher:SetScript("OnEvent", onTankRoleEvent)
+	local registered = {}
+	for _, event in ipairs({ "UNIT_AURA", "UNIT_SPELLCAST_SUCCEEDED" }) do
+		if eventExists(event) then
+			local ok = pcall(tankRoleWatcher.RegisterUnitEvent, tankRoleWatcher, event, "player")
+			if ok then registered[#registered + 1] = event end
+		end
+	end
+	for _, event in ipairs({ "LFG_ROLE_UPDATE", "LFG_UPDATE", "PLAYER_ROLES_ASSIGNED", "ROLE_CHANGED_INFORM",
+		"PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do
+		if eventExists(event) then
+			tankRoleWatcher:RegisterEvent(event)
+			registered[#registered + 1] = event
+		end
+	end
+	tankRoleState.lookup = rfLookup()
+	tankRoleLog("Watch started (" .. table.concat(registered, ", ") .. "). Righteous Fury now: "
+		.. tostring(tankRoleState.lookup) .. ". Cast and cancel it, in and out of combat. Again to stop.")
+end
+
+-- `set`: set Tank only, read it back, wait, read again, then put the old
+-- roles back. Run it once out of a queue and once while queued.
+local function tankRoleSet()
+	if type(SetLFGRoles) ~= "function" or type(GetLFGRoles) ~= "function" then
+		out("|cffff5555SetLFGRoles or GetLFGRoles is absent.|r")
+		return
+	end
+	local ok, leader, tank, healer, dps = pcall(GetLFGRoles)
+	if not ok or isSecret(leader) or isSecret(tank) or isSecret(healer) or isSecret(dps) then
+		out("|cffff5555Can't read the current roles|r, so they couldn't be put back. Not setting.")
+		return
+	end
+	local blockedBefore = #blocked
+	tankRoleLog("set: before " .. lfgRoles() .. " | queue " .. lfgQueue() .. " | combat " .. yn(inCombat()))
+	local okSet, err = pcall(SetLFGRoles, leader, true, false, false)
+	tankRoleLog("SetLFGRoles(leader, tank only): " .. (okSet and "returned" or ("|cffff5555error|r " .. tostring(err))))
+	tankRoleLog("  right after: " .. lfgRoles() .. " | boxes " .. roleBoxes())
+	C_Timer.After(TANKROLE_SET_SECONDS, function()
+		tankRoleLog("  after " .. TANKROLE_SET_SECONDS .. " s: " .. lfgRoles() .. " | queue " .. lfgQueue()
+			.. " | boxes " .. roleBoxes() .. " | new blocked actions " .. (#blocked - blockedBefore))
+		local okBack, errBack = pcall(SetLFGRoles, leader, tank, healer, dps)
+		tankRoleLog("  put back: " .. (okBack and lfgRoles() or ("|cffff5555error|r " .. tostring(errBack))))
+	end)
+end
+
+local TANKROLE_USAGE = "Usage: /dyruprobe tankrole [watch | set | clear]"
+
+local function tankRoleProbe(arg)
+	local sub = ((arg or ""):match("^(%S*)") or ""):lower()
+	local record = tankRoleRecord()
+	if sub == "" then tankRoleSurvey(record) out(TANKROLE_USAGE)
+	elseif sub == "watch" then tankRoleWatch()
+	elseif sub == "set" then tankRoleSet()
+	elseif sub == "clear" then record.log = {} out("Tank role log emptied.")
+	else
+		out("|cffff5555Unknown tankrole probe '" .. sub .. "'.|r")
+		out(TANKROLE_USAGE)
+	end
+end
+
 local function dump()
 	local record = DyrutilitiesProbeDB.survey
 	if not record then
@@ -1649,7 +1983,7 @@ end
 
 local function usage()
 	out("Usage: |cffffcc00/dyruprobe|r [survey | settings | compartment | globals <pattern> | ns <Name> | "
-		.. "lootframes [move] | editmode [watch] | enchants | castbar [watch | move] | dump]")
+		.. "lootframes [move] | editmode [watch] | enchants | castbar [watch | move] | tankrole [watch | set] | dump]")
 end
 
 SLASH_DYRUTILITIESPROBE1 = "/dyruprobe"
@@ -1677,6 +2011,8 @@ SlashCmdList["DYRUTILITIESPROBE"] = function(input)
 		enchantsProbe()
 	elseif cmd == "castbar" then
 		castBarProbe(rest)
+	elseif cmd == "tankrole" then
+		tankRoleProbe(rest)
 	elseif cmd == "dump" then
 		dump()
 	else

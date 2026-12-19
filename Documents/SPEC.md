@@ -322,6 +322,7 @@ addon fails to load.
 | `/dyruprobe editmode [watch]` | Can an addon take part in Edit Mode? `Enum.EditModeSystem`, `C_EditMode`, the manager frame's API and registered systems. `watch` reports Edit Mode enter/exit callbacks and shows a test overlay while Edit Mode is open |
 | `/dyruprobe enchants` | Equipped gear (§11, F-2): each slot's ID, raw item link, the link's enchant field, quality, equip location and item class, each checked for secrecy; the player's level and its secrecy; the ranged slot's existence; the events and tooltip method the feature needs; whether a sample of the enchant spell and item IDs (from Wowhead's Forever data) resolve to names. Saved to `DyrutilitiesProbeDB.enchants` |
 | `/dyruprobe castbar [watch \| move \| clear]` | The target's cast bar (§11, F-3): its frame, parent, anchors, size, scale, fields, placement methods on it and on `TargetFrame`, related globals, its pieces, what anchors to it, Edit Mode's cast bar settings. `watch`: every call that moves or sizes the bar, with its caller and the target's kind. `move`: holds the bar in a test box for two minutes, scaled and widened, as the feature does, and reports whether each cast stayed put and how often Blizzard re-placed or re-sized it. Saved to `DyrutilitiesProbeDB.castbar` |
+| `/dyruprobe tankrole [watch \| set \| clear]` | Righteous Fury and Group Finder roles (§11, F-4): whether vanilla's spell ID (25780) names Righteous Fury here and is known, the ID a name lookup gives, every buff on the player with its secrecy, the direct aura lookup, the Group Finder roles, queue state and Dungeon Finder checkboxes, and which aura/role APIs and events exist. `watch`: `UNIT_AURA`'s payload (added and removed auras), Righteous Fury casts, role and queue events, combat start and end. `set`: sets the roles to Tank only, reads them back at once and after 5 seconds (with queue state and blocked actions), then puts the old roles back. Saved to `DyrutilitiesProbeDB.tankrole` |
 | `/dyruprobe dump` | Re-print the last survey |
 
 Every new feature that leans on an unverified API adds a probe subcommand
@@ -457,3 +458,22 @@ for every kind of target.
 | F-3.8 | With nothing saved | Nothing of Blizzard's is touched (as F-1). The handle starts where the bar is | Claude default, to confirm |
 | F-3.9 | The handle's checkbox starts | Unticked (as F-1.7) | Claude default, to confirm |
 | F-3.10 | A protected bar in combat | Wait for combat to end. A guard only: retail's bar is not protected | Claude default, to confirm |
+
+### F-4 Tank Role (in design, 5 Dec 2026)
+
+No module yet. Rests on `/dyruprobe tankrole`, **not yet run in game**.
+
+When a paladin turns on Righteous Fury, set their Group Finder roles to Tank.
+
+| # | Question | Outcome | By |
+|---|---|---|---|
+| F-4.1 | Which role | The **Group Finder roles** (`SetLFGRoles`). The party/raid role icon (`UnitSetRole`) is left alone | User |
+| F-4.2 | What the roles become | **Tank only**: Healer and Damage are unticked. The leader flag is kept | User (Tank only); Claude (leader flag), to confirm |
+| F-4.3 | When Righteous Fury ends | Nothing: the roles stay Tank. It never switches away from Tank | User |
+| F-4.4 | While queued | **Change the roles anyway**. What that does to the queue is for `/dyruprobe tankrole set` to show | User |
+| F-4.5 | Feedback | A short chat line each time it changes the roles | User |
+| F-4.6 | What triggers it | Righteous Fury **coming on**, not every aura update, and not logging in with it already on | Claude default, to confirm |
+| F-4.7 | Roles already Tank only | Nothing is set and nothing is printed | Claude default, to confirm |
+| F-4.8 | Other tank classes | **Not supported**: no Bear Form, no Defensive Stance. Righteous Fury only | User |
+| F-4.9 | Room for them later | Triggers are a table of class + aura (or form/stance) entries, with Righteous Fury the only one. A second class adds an entry and per-class sub-checkboxes under the feature in `/dyru`; until then there are no per-class settings | User (room to grow); Claude (shape), to confirm |
+| F-4.10 | Feature name | "Tank Role" (`Modules/TankRole/`), not named for Righteous Fury, so other classes fit later | Claude default, to confirm |
