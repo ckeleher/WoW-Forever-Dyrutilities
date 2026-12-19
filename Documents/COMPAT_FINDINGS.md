@@ -227,17 +227,24 @@ Forever.
 
 ## Righteous Fury and Group Finder roles (feature F-4, Tank Role)
 
-Partly measured 5 Dec 2026 by the `buff-watcher` branch's `/dyruprobe buffs`
-(one manual reading: in Stratholme, grouped, out of combat, Righteous Fury on).
-The rest is for `/dyruprobe tankrole` (survey with Righteous Fury on
-and off, then `watch`, then `set` out of a queue and in one) answers these.
+Partly measured 5 Dec 2026 by the buff probe, then `/dyruprobe buffs` and now
+`/dyruprobe tankrole buffs` (one manual reading: in Stratholme, grouped, out of
+combat, Righteous Fury on). The rest is for `/dyruprobe tankrole` (survey with
+Righteous Fury on and off, then `watch`, then `set` out of a queue and in one)
+and `/dyruprobe tankrole buffs watch` (through town, group, dungeon and combat)
+to answer.
 "Assumed" is retail 12.x behaviour, not tested on Forever.
 
 | Question | Assumed | Observed |
 |---|---|---|
 | Righteous Fury is spell 25780 (vanilla's ID) | Probably | **Yes**, and known to the player |
 | The player's own buffs are readable, not secret, out of combat (`GetAuraDataByIndex`) | Unknown: own health is secret | **Yes**, even inside a dungeon: names, spell IDs and instance IDs all read. `C_Secrets.ShouldAurasBeSecret` said no, though a `Map` restriction was active. `GetSpellAuraSecrecy(25780)` is `2` (meaning unconfirmed) |
-| The same in combat | Unknown | |
+| The same in combat | Unknown (documented: secret) | |
+| In combat, `GetPlayerAuraBySpellID` returns nothing for a secret aura, so a hidden buff looks the same as a missing one | Documented so | |
+| `C_Secrets.ShouldAurasBeSecret` says when auras are secret | Present | Present; said no in a dungeon out of combat |
+| Righteous Fury flagged never-secret (`ShouldSpellAuraBeSecret`) | Unknown | |
+| A remembered `auraInstanceID` stays listed, and its removal is reported, while secret | Conflicting reports | |
+| A secure button casts the buff, in and out of combat (`tankrole buffs button`; not used by F-4) | Yes | |
 | `C_UnitAuras.GetPlayerAuraBySpellID` finds Righteous Fury | Yes | **Yes** out of combat; also by name and by instance ID |
 | `UNIT_AURA` carries `addedAuras` / `removedAuraInstanceIDs`, readable | Yes | |
 | `UNIT_SPELLCAST_SUCCEEDED` gives a readable spell ID (fallback trigger) | Yes | |
