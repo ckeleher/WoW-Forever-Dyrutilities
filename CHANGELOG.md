@@ -3,6 +3,15 @@
 What changed for players, newest first. Each release's notes are taken from its
 section here.
 
+## 0.2.0
+
+- **Target Cast Bar** (new, in development): pin your target's cast bar to one
+  place from Edit Mode, so it no longer jumps around depending on whether the
+  target is friendly, an enemy or a player. Its scale and width can be changed
+  in `/dyru` too. Not yet tested in game.
+- Edit Mode's Dyrutilities panel now holds the boxes of every feature that uses
+  it, and shows only those of features that are on.
+
 ## 0.1.0
 
 First release. Every feature starts off; type `/dyru` to choose.

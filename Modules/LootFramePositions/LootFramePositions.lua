@@ -4,9 +4,9 @@
 -- loot popup) to where the player wants them. See README.md beside this file,
 -- and SPEC §11 (F-1) for the decisions.
 --
--- Shape of it: we own two anchor frames. While Edit Mode is open, a small
--- Dyrutilities panel below Edit Mode's window offers a show-checkbox per
--- anchor, and a ticked anchor shows a draggable handle. A saved position is
+-- Shape of it: we own two anchor frames. While Edit Mode is open, the shared
+-- Dyrutilities panel below Edit Mode's window (Core/EditModePanel.lua) offers a
+-- show-checkbox per anchor, and a ticked anchor shows a draggable handle. A saved position is
 -- applied through Compat, which is the only code touching Blizzard's frames:
 --   * toasts: AlertFrame:SetBaseAnchorFrame(ourAnchor), undone exactly by
 --     ResetBaseAnchorFrame (verified 26 Nov 2026), so no reload is needed;
@@ -19,6 +19,7 @@ local ADDON, ns = ...
 
 local Compat = ns.Compat
 local Widgets = ns.Widgets
+local EditModePanel = ns.EditModePanel
 
 local HANDLE_COLOR = { 0.1, 0.5, 1, 0.45 }       -- the color verified visible over Edit Mode
 local HANDLE_STRATA = "FULLSCREEN_DIALOG"          -- likewise (COMPAT_FINDINGS "Edit Mode")
@@ -173,64 +174,27 @@ function M:OnHandleMoved(key)
 end
 
 --------------------------------------------------------------------------------
--- The Edit Mode panel (SPEC F-1.5: our own show-checkboxes)
+-- The Edit Mode panel (SPEC F-1.5: our own show-checkboxes, in the shared
+-- Core/EditModePanel.lua since D-26)
 --------------------------------------------------------------------------------
 
-function M:BuildPanel()
-	if self.panel then return self.panel end
-	local panel = CreateFrame("Frame", "DyrutilitiesEditModePanel", UIParent)
-	panel:SetSize(230, 30 + #KIND_ORDER * 26)
-	panel:SetFrameStrata(HANDLE_STRATA)
-	panel:EnableMouse(true)
-	Widgets:Box(panel)
-
-	local title = Widgets:Label(panel, "Dyrutilities", "GameFontNormal")
-	title:SetPoint("TOPLEFT", 10, -8)
-
-	panel.boxes = {}
-	for index, key in ipairs(KIND_ORDER) do
-		local kind = kinds[key]
-		local box = Widgets:Checkbox(panel, 22, function(checked)
-			self:Set(kind.showKey, checked)
-			self:RefreshHandles()
-		end)
-		box:SetPoint("TOPLEFT", 8, -24 - (index - 1) * 26)
-		local label = Widgets:Label(box, kind.label, "GameFontHighlight")
-		label:SetPoint("LEFT", box, "RIGHT", 4, 0)
-		box.label = label
-		box.kindKey = key
-		panel.boxes[key] = box
-	end
-	panel:Hide()
-	self.panel = panel
-	return panel
+for _, key in ipairs(KIND_ORDER) do
+	local kind = kinds[key]
+	EditModePanel:AddToggle(M, key, {
+		label = kind.label,
+		available = kind.available,
+		checked = function() return M.db and M.db[kind.showKey] end,
+		onToggle = function(checked)
+			M:Set(kind.showKey, checked)
+			M:RefreshHandles()
+		end,
+	})
 end
 
---- Show what should be showing, given Edit Mode's state and the checkboxes.
+--- Show the handles that should be showing, given Edit Mode and the checkboxes.
 function M:RefreshHandles()
 	local editing = self.running and self.editing
-	if self.panel then
-		if editing then
-			Compat.AnchorBelowEditMode(self.panel)
-			self.panel:Show()
-			for key, box in pairs(self.panel.boxes) do
-				local kind = kinds[key]
-				if kind.available() then
-					box:Enable()
-					box:SetChecked(self.db[kind.showKey] and true or false)
-					box.label:SetTextColor(1, 1, 1)
-					box.label:SetText(kind.label)
-				else
-					box:Disable()
-					box:SetChecked(false)
-					box.label:SetTextColor(0.5, 0.5, 0.5)
-					box.label:SetText(kind.label .. " (not available yet)")
-				end
-			end
-		else
-			self.panel:Hide()
-		end
-	end
+	EditModePanel:Refresh()
 	for _, kind in pairs(kinds) do
 		if kind.handle then
 			kind.handle:SetShown(editing and kind.available() and self.db[kind.showKey] and true or false)
@@ -257,7 +221,7 @@ function M:OnEnable()
 		if not kinds[key].anchor then buildAnchor(self, key, kinds[key]) end
 		self:ApplyKind(key)
 	end
-	self:BuildPanel()
+	self.panel = EditModePanel:Frame()
 
 	-- Registered once; the callbacks check `running`, so disabling needs no
 	-- unregistering (and EventRegistry's unregister is unverified on Forever).

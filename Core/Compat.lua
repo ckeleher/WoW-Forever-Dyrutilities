@@ -446,6 +446,215 @@ function Compat.AnchorAtLootRollDefault(frame)
 end
 
 --------------------------------------------------------------------------------
+-- Target cast bar (SPEC F-3, Target Cast Bar)
+--
+-- UNVERIFIED on Forever: `/dyruprobe castbar` (survey, `watch`, `move`)
+-- measures every assumption here. Assumed from retail 12.x: the bar is
+-- TargetFrameSpellBar (also TargetFrame.spellbar), it is not protected, and
+-- Blizzard re-places it (by aura rows and unit kind) through its own SetPoint.
+--
+-- So we never wrap Blizzard's placement code. Post-hooks on the bar's OWN
+-- SetPoint / SetAllPoints / SetParent / SetScale / SetWidth / SetSize see every
+-- change, whoever makes it, and put ours back on top. Blizzard's latest values
+-- are remembered, so stopping can hand them back. Hooks can't be removed:
+-- with no layout set they only remember.
+--------------------------------------------------------------------------------
+
+local castBarLayout = nil     -- { anchor = frame|nil, scale = number|nil, width = number|nil }
+local castBarHooked = false
+local castBarPlacing = false  -- true while WE call the bar's setters
+local castBarPending = false  -- a change waiting for combat to end (only if the bar is protected)
+local castBarWaiter = nil
+local blizzard = { points = nil, scale = nil, width = nil }
+
+local function findCastBar()
+	local bar = _G.TargetFrameSpellBar
+	if type(bar) ~= "table" and type(_G.TargetFrame) == "table" then bar = _G.TargetFrame.spellbar end
+	if type(bar) == "table" and type(bar.SetPoint) == "function" and type(bar.SetScale) == "function" then
+		return bar
+	end
+	return nil
+end
+
+function Compat.TargetCastBarAvailable()
+	return type(_G.hooksecurefunc) == "function" and findCastBar() ~= nil
+end
+Compat.hasTargetCastBar = Compat.TargetCastBarAvailable()
+
+local function plainNumber(value)
+	return type(value) == "number" and not Compat.IsSecret(value) and value or nil
+end
+
+local function readBarPoints(bar)
+	local points = {}
+	local okN, n = pcall(bar.GetNumPoints, bar)
+	if not okN or not plainNumber(n) then return points end
+	for i = 1, n do
+		local ok, point, relativeTo, relativePoint, x, y = pcall(bar.GetPoint, bar, i)
+		if ok and point then points[#points + 1] = { point, relativeTo, relativePoint, x, y } end
+	end
+	return points
+end
+
+local function rememberBlizzard(bar)
+	local points = readBarPoints(bar)
+	if #points > 0 then blizzard.points = points end
+	if not blizzard.scale then
+		local ok, scale = pcall(bar.GetScale, bar)
+		blizzard.scale = ok and plainNumber(scale) or nil
+	end
+	if not blizzard.width then
+		local ok, width = pcall(bar.GetWidth, bar)
+		blizzard.width = ok and plainNumber(width) or nil
+	end
+end
+
+local function blockedByCombat(bar)
+	if not Compat.InCombatLockdown() then return false end
+	local ok, protected = pcall(bar.IsProtected, bar)
+	return ok and protected and true or false
+end
+
+local function applyCastBar()
+	local bar = findCastBar()
+	local layout = castBarLayout
+	if not bar or not layout then return end
+	if blockedByCombat(bar) then castBarPending = true return end
+	castBarPlacing = true
+	if layout.anchor then
+		pcall(bar.ClearAllPoints, bar)
+		pcall(bar.SetPoint, bar, "CENTER", layout.anchor, "CENTER", 0, 0)
+	end
+	if layout.scale then pcall(bar.SetScale, bar, layout.scale) end
+	if layout.width then pcall(bar.SetWidth, bar, layout.width) end
+	castBarPlacing = false
+end
+
+local function onBarChanged(what, bar, a, b)
+	if castBarPlacing then return end
+	if what == "point" then
+		local points = readBarPoints(bar)
+		if #points > 0 then blizzard.points = points end
+		if castBarLayout and castBarLayout.anchor then applyCastBar() end
+	elseif what == "scale" then
+		blizzard.scale = plainNumber(a) or blizzard.scale
+		if castBarLayout and castBarLayout.scale then applyCastBar() end
+	elseif what == "width" then
+		blizzard.width = plainNumber(a) or blizzard.width
+		if castBarLayout and castBarLayout.width then applyCastBar() end
+	elseif what == "size" then
+		blizzard.width = plainNumber(a) or blizzard.width
+		if castBarLayout and castBarLayout.width then applyCastBar() end
+	end
+end
+
+local CAST_BAR_HOOKS = {
+	SetPoint = "point", SetAllPoints = "point", SetParent = "point",
+	SetScale = "scale", SetWidth = "width", SetSize = "size",
+}
+
+local function hookCastBar()
+	if castBarHooked then return true end
+	local bar = findCastBar()
+	if not bar or type(_G.hooksecurefunc) ~= "function" then return false end
+	rememberBlizzard(bar)
+	for method, what in pairs(CAST_BAR_HOOKS) do
+		if type(bar[method]) == "function" then
+			pcall(_G.hooksecurefunc, bar, method, function(self, a, b)
+				ns.Errors:Safe("castbar:" .. method, onBarChanged, what, self, a, b)
+			end)
+		end
+	end
+	castBarWaiter = CreateFrame("Frame")
+	Compat.RegisterEvent(castBarWaiter, "PLAYER_REGEN_ENABLED")
+	castBarWaiter:SetScript("OnEvent", function()
+		if castBarPending then
+			castBarPending = false
+			ns.Errors:Safe("castbar:regen", applyCastBar)
+		end
+	end)
+	castBarHooked = true
+	return true
+end
+
+--- Hold the target's cast bar to a layout: CENTER on one of OUR frames
+-- (anchor), and/or a scale, and/or a width. A nil field leaves that part to
+-- Blizzard. Applies at once, and again after every change Blizzard makes.
+-- @return boolean whether the bar was there to hold
+function Compat.SetTargetCastBarLayout(layout)
+	if not hookCastBar() then return false end
+	local previous = castBarLayout
+	castBarLayout = layout
+	-- Anything this layout no longer holds goes back to Blizzard's value.
+	if previous then
+		local bar = findCastBar()
+		castBarPlacing = true
+		if previous.anchor and not layout.anchor and blizzard.points then
+			pcall(bar.ClearAllPoints, bar)
+			for _, p in ipairs(blizzard.points) do pcall(bar.SetPoint, bar, p[1], p[2], p[3], p[4], p[5]) end
+		end
+		if previous.scale and not layout.scale and blizzard.scale then pcall(bar.SetScale, bar, blizzard.scale) end
+		if previous.width and not layout.width and blizzard.width then pcall(bar.SetWidth, bar, blizzard.width) end
+		castBarPlacing = false
+	end
+	applyCastBar()
+	return true
+end
+
+--- Give the bar back to Blizzard: its last position, scale and width. Its
+-- next placement (a new target, an aura change) then stands.
+function Compat.ResetTargetCastBar()
+	if not castBarLayout then return true end
+	local ok = Compat.SetTargetCastBarLayout({})
+	castBarLayout = nil
+	return ok
+end
+
+--- Whether a layout is being held (for status display and tests).
+function Compat.IsTargetCastBarHeld()
+	return castBarLayout ~= nil and castBarHooked
+end
+
+--- Blizzard's own size and scale for the bar, as last seen (nil if unread).
+function Compat.GetTargetCastBarDefaults()
+	local bar = findCastBar()
+	if bar and not castBarHooked then rememberBlizzard(bar) end
+	local height
+	if bar then
+		local ok, h = pcall(bar.GetHeight, bar)
+		height = ok and plainNumber(h) or nil
+	end
+	return blizzard.width, height, blizzard.scale
+end
+
+--- Put one of OUR frames where Blizzard last put the bar's centre, or under
+-- the target frame if that can't be read.
+function Compat.AnchorAtTargetCastBar(frame)
+	frame:ClearAllPoints()
+	local bar = findCastBar()
+	if bar and not (castBarLayout and castBarLayout.anchor) then
+		local ok, cx, cy = pcall(bar.GetCenter, bar)
+		local ux, uy = _G.UIParent:GetCenter()
+		cx, cy = ok and plainNumber(cx), ok and plainNumber(cy)
+		local okS, scale = pcall(bar.GetEffectiveScale, bar)
+		local uiScale = _G.UIParent:GetEffectiveScale()
+		scale = okS and plainNumber(scale) or uiScale
+		if cx and cy and ux and uy and (cx ~= 0 or cy ~= 0) then
+			-- GetCenter is in the bar's own scaled units; convert to UIParent's.
+			local factor = scale / uiScale
+			frame:SetPoint("CENTER", _G.UIParent, "CENTER", cx * factor - ux, cy * factor - uy)
+			return true
+		end
+	end
+	local target = _G.TargetFrame
+	if type(target) == "table" and pcall(frame.SetPoint, frame, "TOP", target, "BOTTOM", 0, -10) then
+		return true
+	end
+	frame:SetPoint("CENTER", _G.UIParent, "CENTER", 0, -150)
+	return false
+end
+
+--------------------------------------------------------------------------------
 -- Equipped gear (SPEC F-2, Enchant Finder)
 --
 -- UNVERIFIED on Forever: `/dyruprobe enchants` measures every call here. Each

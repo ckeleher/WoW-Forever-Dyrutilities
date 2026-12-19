@@ -2,7 +2,7 @@
 ## Title: Dyrutilities
 ## Notes: A collection of small utility and quality-of-life features for WoW Forever. Every feature starts off; /dyru to choose.
 ## Author: Clayton
-## Version: 0.1.0
+## Version: 0.2.0
 ## SavedVariablesPerCharacter: DyrutilitiesCharDB
 ## X-Category: Miscellaneous
 ## X-License: MIT
@@ -16,6 +16,7 @@ Core\Errors.lua
 Core\DB.lua
 Core\Module.lua
 Core\Widgets.lua
+Core\EditModePanel.lua
 
 # Modules go here in menu order, one directory each: Modules\<Name>\<Name>.lua
 # Every module directory needs a README.md (SPEC 5.4); Tests\run_tests.py checks.
@@ -23,6 +24,7 @@ Modules\LootFramePositions\LootFramePositions.lua
 Modules\EnchantFinder\EnchantData.lua
 Modules\EnchantFinder\EnchantFinder.lua
 Modules\EnchantFinder\EnchantList.lua
+Modules\TargetCastBar\TargetCastBar.lua
 
 UI\MainWindow.lua
 UI\SettingsStub.lua

@@ -527,4 +527,32 @@ function C_Item.GetItemNameByID(id)
 end
 function C_Item.GetItemIconByID(id) return 2000 + id end
 
+--------------------------------------------------------------------------------
+-- The target frame and its cast bar, shaped as retail 12.x has them. NOT yet
+-- verified on Forever (/dyruprobe castbar). Blizzard re-places the bar for
+-- each kind of target; stub.placeTargetCastBar imitates that through the
+-- bar's own ClearAllPoints / SetPoint, as Blizzard's code would.
+--------------------------------------------------------------------------------
+
+_G.TargetFrame = newFrame("Button", "TargetFrame", UIParent, "")
+TargetFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 250, -4)
+TargetFrame:SetSize(232, 100)
+_G.TargetFrameSpellBar = newFrame("StatusBar", "TargetFrameSpellBar", TargetFrame, "")
+TargetFrame.spellbar = TargetFrameSpellBar
+TargetFrameSpellBar:SetSize(150, 10)
+TargetFrameSpellBar:SetPoint("TOPLEFT", TargetFrame, "BOTTOMLEFT", 25, 7)
+TargetFrameSpellBar.shown = false
+
+stub.castBarOffsets = { enemy = 7, friendly = -20, player = -42 }
+function stub.placeTargetCastBar(kind)
+	local bar = TargetFrameSpellBar
+	bar:ClearAllPoints()
+	bar:SetPoint("TOPLEFT", TargetFrame, "BOTTOMLEFT", 25, stub.castBarOffsets[kind] or 7)
+	bar:Show()
+end
+_G.UnitExists = function() return true end
+_G.UnitIsPlayer = function() return false end
+_G.UnitCanAttack = function() return true end
+_G.UnitIsFriend = function() return false end
+
 return stub
