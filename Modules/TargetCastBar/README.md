@@ -6,7 +6,7 @@ Pin your target's cast bar to one place, whatever the target is, and set its sca
 |---|---|
 | Module key | `targetcastbar` |
 | Default | Off |
-| Status | In development: works in the headless tests, **not yet run in game**. Rests on `/dyruprobe castbar`, not yet run |
+| Status | In development: works in the headless tests, first in-game use (0.2.0) showed the bar offset from its handle; the fix (0.2.1) is **not yet confirmed in game**. Of `/dyruprobe castbar`, only `compare` has been run |
 
 ## Functional
 
@@ -79,8 +79,9 @@ is the only code that touches Blizzard's bar.
 ### How it works
 
 The module owns one frame, `DyrutilitiesTargetCastBarAnchor`, sized to the
-bar's footprint on screen (width × scale; at least 30 high so it can be
-grabbed). Its handle is a blue box at FULLSCREEN_DIALOG strata. It shows
+bar's footprint on screen (width × scale × the target frame's own scale, which
+the bar inherits; at least 30 high so it can be grabbed). It is re-measured
+when the handle is shown. Its handle is a blue box at FULLSCREEN_DIALOG strata. It shows
 only while Edit Mode is open and the panel's box is ticked. Dragging moves the
 anchor with `StartMoving`. On drop, the anchor's centre is saved as an offset
 from UIParent's centre, then applied.
@@ -88,13 +89,20 @@ from UIParent's centre, then applied.
 **Holding the bar.** `Compat.SetTargetCastBarLayout{ anchor, scale, width }`
 finds the bar (`TargetFrameSpellBar`, else `TargetFrame.spellbar`). The first
 time, it installs `hooksecurefunc` post-hooks on the bar's **own** methods:
-`SetPoint`, `SetAllPoints`, `SetParent`, `SetScale`, `SetWidth` and `SetSize`.
-Whatever Blizzard code moves or sizes the bar, the hook runs afterwards. It
+`SetPoint`, `SetAllPoints`, `SetParent`, `SetPointsOffset`,
+`AdjustPointsOffset`, `ClearPointsOffset`, `SetScale`, `SetWidth` and `SetSize`
+(those that exist). Whatever Blizzard code moves or sizes the bar, the hook runs afterwards. It
 remembers Blizzard's new value, then puts ours back: `ClearAllPoints` plus
 `SetPoint("CENTER", anchor, "CENTER")`, our scale, our width. A flag stops our
 own calls from re-triggering the hooks. Blizzard's placement code is never
 replaced or wrapped, so this does not depend on which function places the bar
 or on its name.
+
+On Forever something shifts the bar's offsets without a `SetPoint` (measured:
+COMPAT_FINDINGS). The offset hooks are there for that. As a backstop, an
+`OnShow` hook checks that the bar is exactly on the anchor each time it shows,
+and re-applies if not. Points on our own anchor are never remembered as
+Blizzard's.
 
 **Letting go.** `Compat.ResetTargetCastBar()` (on turning off, or when nothing
 is saved any more) puts back Blizzard's last-seen points, scale and width, and
@@ -120,9 +128,10 @@ both add rows to. A row shows only while its module is running.
 | API | Wrapped by | Verified? |
 |---|---|---|
 | `TargetFrameSpellBar` / `TargetFrame.spellbar` | `Compat.TargetCastBarAvailable` | **No**: `/dyruprobe castbar` |
-| `hooksecurefunc` on the bar's `SetPoint`, `SetAllPoints`, `SetParent`, `SetScale`, `SetWidth`, `SetSize` | `Compat.SetTargetCastBarLayout` | **No**: `/dyruprobe castbar move` holds the bar the same way and reports whether each cast stayed put |
+| `hooksecurefunc` on the bar's `SetPoint`, `SetAllPoints`, `SetParent`, `SetPointsOffset`, `AdjustPointsOffset`, `ClearPointsOffset`, `SetScale`, `SetWidth`, `SetSize`, and its `OnShow` | `Compat.SetTargetCastBarLayout` | **No**: `/dyruprobe castbar move` holds the bar the same way and reports whether each cast stayed put |
 | Which Blizzard code places the bar, and when | (not wrapped; hooks catch every caller) | **No**: `/dyruprobe castbar watch` logs each call with its caller and the target's kind |
 | The bar's `GetCenter`, `GetEffectiveScale`, `GetWidth`, `GetHeight`, `GetScale` | `Compat.AnchorAtTargetCastBar`, `Compat.GetTargetCastBarDefaults` | **No** |
+| The bar inherits `TargetFrame`'s scale | `Compat.GetTargetCastBarParentScale` | Yes: `/dyruprobe castbar compare` |
 | The bar not protected; moving it in combat raises no blocked action | | **No**: `move` in combat, with the probe's blocked-action listener |
 | `EventRegistry` `EditMode.Enter` / `EditMode.Exit` | `Compat.OnEditMode` | Yes: COMPAT_FINDINGS "Edit Mode" |
 | A frame at FULLSCREEN_DIALOG over Edit Mode | | Yes (26 Nov 2026) |
@@ -172,9 +181,13 @@ blocked. The combat guard above covers the bar itself being protected.
   at 130% scale and 60 wider, the way this module does. It reports HELD or
   NOT HELD for each cast, and at the end how often Blizzard re-placed and
   re-sized it.
+- `/dyruprobe castbar compare`: where the bar and the handle are on screen,
+  the offset between their centres and their size ratio. With the fix the
+  offset should be 0, 0 and the width ratio 1.
 - `Tests/tests.lua`, suite "module: target cast bar": defaults, availability,
   the shared panel with one and two features on, dragging and saving, holding
-  against Blizzard's placement for each kind of target, scale and width held
+  against Blizzard's placement for each kind of target and against offset
+  shifts, the handle following the target frame's scale, scale and width held
   and clamped, the combat guard, off and on, and both resets. Suite
   "…, missing bar": unavailable with no bar. Suite "probe: target cast bar":
   the survey, watch and move.

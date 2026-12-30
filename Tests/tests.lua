@@ -1400,6 +1400,41 @@ suite("module: target cast bar", function()
 		eq(select(1, bar:GetPoint()), "CENTER", "centred on our anchor")
 	end
 
+	-- Offsets shifted without a SetPoint, as measured on Forever (42, 27).
+	local function centred(message)
+		local p, relativeTo, _, x, y = bar:GetPoint()
+		check(bar:GetNumPoints() == 1 and p == "CENTER" and relativeTo == mod.anchor and x == 0 and y == 0, message)
+	end
+	bar:SetPointsOffset(42, 27)
+	centred("SetPointsOffset cannot shift the bar off the handle")
+	bar:AdjustPointsOffset(5, 5)
+	centred("nor can AdjustPointsOffset")
+	bar:Hide()
+	bar.points[1][4], bar.points[1][5] = 42, 27   -- a mover no hook sees
+	bar:Show()
+	centred("and a shift no hook saw is undone when the bar shows")
+	mod:SetWanted(false)
+	eq(select(4, bar:GetPoint()), 47, "turned off, Blizzard's own offsets are what comes back")
+	eq(select(5, bar:GetPoint()), 32, "both of them")
+	mod:SetWanted(true)
+
+	-- Blizzard adding its point without clearing ours first.
+	bar:SetPoint("TOPLEFT", TargetFrame, "BOTTOMLEFT", 25, 3)
+	centred("a SetPoint with no ClearAllPoints leaves only our point")
+	mod:SetWanted(false)
+	eq(bar:GetNumPoints(), 1, "and our point is not handed back as Blizzard's")
+	eq(select(2, bar:GetPoint()), TargetFrame, "only Blizzard's is")
+	mod:SetWanted(true)
+
+	-- The bar inherits the target frame's scale; the handle has to match it.
+	local plainScale = TargetFrame.GetEffectiveScale
+	TargetFrame.GetEffectiveScale = function() return 1.4 end
+	mod:RefreshHandle()
+	check(math.abs(mod.anchor:GetWidth() - 210) < 0.01, "the handle allows for the target frame's scale")
+	TargetFrame.GetEffectiveScale = plainScale
+	mod:RefreshHandle()
+	check(math.abs(mod.anchor:GetWidth() - 150) < 0.01, "and follows it back")
+
 	-- Scale and width, held against Blizzard too.
 	mod:StepScale(1)
 	eq(mod.db.scale, 1.1, "+ scale saves 110%")
@@ -1507,6 +1542,10 @@ suite("probe: target cast bar", function()
 	eq(record.survey.sameFrame, true, "and that it is TargetFrame.spellbar")
 	check(record.survey.target:find("enemy:yes"), "and reads the target's kind")
 	check(stub.chatMatches("Target cast bar"), "and prints")
+
+	probe("castbar compare")
+	check(record.compare and record.compare.bar, "compare saves the bar's screen rectangle")
+	check(stub.chatMatches("vs its handle"), "and prints it")
 
 	probe("castbar nonsense")
 	check(stub.chatMatches("Unknown castbar probe"), "an unknown castbar subcommand is reported")

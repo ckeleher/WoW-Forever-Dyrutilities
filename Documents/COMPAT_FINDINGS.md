@@ -209,9 +209,10 @@ of these turn secret in combat.
 
 ## Target cast bar (feature F-3, Target Cast Bar)
 
-**Nothing measured yet.** `/dyruprobe castbar` (survey, then `watch`, then
-`move`) answers these. "Assumed" is retail 12.x behaviour, not tested on
-Forever.
+Partly measured by one `/dyruprobe castbar compare` reading in December 2026
+(enemy target, bar hidden, Target Cast Bar 0.2.0 on, target frame at 140% in
+Edit Mode). `/dyruprobe castbar` (survey, then `watch`, then `move`) answers the
+rest. "Assumed" is retail 12.x behaviour, not tested on Forever.
 
 | Question | Assumed | Observed |
 |---|---|---|
@@ -224,6 +225,8 @@ Forever.
 | Blizzard sets its scale or width again during play (`move`'s counts) | Rarely or never | |
 | A wider bar still looks right (its pieces stretch) | Unknown | |
 | Anything anchors to the bar | Nothing protected | |
+| Hooking `SetPoint`, `SetAllPoints` and `SetParent` sees every move | Yes | **No.** The bar was still CENTER on our anchor, but at offset (42, 27) where we set (0, 0): 30.1, 19.4 screen px off, exactly that offset at the bar's scale. So its offsets were changed without those calls. Which call did it is unmeasured; `SetPointsOffset` / `AdjustPointsOffset` are suspected, and `watch` now logs them |
+| The bar inherits `TargetFrame`'s scale | Yes | **Yes**: `TargetFrame` 1.4, the bar's own scale 0.8, size 150 x 10; on screen it was 1.400 times as wide as a handle sized without the 1.4 |
 
 ## Righteous Fury and Group Finder roles (feature F-4, Tank Role)
 

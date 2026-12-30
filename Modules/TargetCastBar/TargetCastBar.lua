@@ -125,6 +125,8 @@ end
 function M:SizeAnchor()
 	if not self.anchor then return end
 	local width, height, scale = self:EffectiveSize()
+	-- The bar is also scaled by the target frame it belongs to; our anchor isn't.
+	scale = scale * Compat.GetTargetCastBarParentScale()
 	self.anchor:SetSize(width * scale, math.max(height * scale, HANDLE_MIN_HEIGHT))
 end
 
@@ -174,6 +176,8 @@ function M:RefreshHandle()
 		-- Not moved yet: start the handle where Blizzard has the bar now.
 		Compat.AnchorAtTargetCastBar(self.anchor)
 	end
+	-- The target frame's size may have changed since the last look.
+	if show then self:SizeAnchor() end
 	self.handle:SetShown(show)
 end
 
