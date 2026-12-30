@@ -3,6 +3,14 @@
 What changed for players, newest first. Each release's notes are taken from its
 section here.
 
+## 0.3.0
+
+- **Tank Role** (new, in development): when a paladin turns on Righteous Fury,
+  the Group Finder role is set to Tank, with Healer and Damage unticked. It is
+  never changed back, and your party or raid role is left alone. Cast in
+  combat, it may take effect only once the fight ends; that part is not yet
+  tested in game.
+
 ## 0.2.1
 
 - **Target Cast Bar:** the cast bar now sits exactly where its Edit Mode handle

@@ -55,9 +55,9 @@
 --   /dyruprobe tankrole        Righteous Fury and Group Finder roles, for the
 --                              tank role feature (SPEC F-4): the spell, the
 --                              player's buffs and their secrecy, the roles, the
---                              queue. Saved to DyrutilitiesProbeDB.tankrole
+--                              listing. Saved to DyrutilitiesProbeDB.tankrole
 --   /dyruprobe tankrole watch  report UNIT_AURA's payload, Righteous Fury casts
---                              and role/queue events. Again to stop
+--                              and role/listing events. Again to stop
 --   /dyruprobe tankrole set    set the roles to Tank only, read back twice, then
 --                              put the old roles back
 --   /dyruprobe tankrole clear  empty the recorded log
@@ -1728,11 +1728,13 @@ local TANKROLE_APIS = {
 	"C_UnitAuras.GetAuraDataBySpellName", "C_UnitAuras.GetAuraDataByAuraInstanceID",
 	"AuraUtil.ForEachAura", "UnitBuff", "UnitAura",
 	"C_Spell.GetSpellInfo", "C_Spell.GetSpellName", "IsPlayerSpell",
-	"GetLFGRoles", "SetLFGRoles", "GetLFGMode", "GetAvailableRoles", "UnitGetAvailableRoles",
+	"C_LFGListRoles.GetRoles", "C_LFGListRoles.GetSavedRoles", "C_LFGListRoles.SetRoles",
+	"C_LFGList.HasActiveEntryInfo", "LFGListingFrame", "UnitGetAvailableRoles",
+	"GetLFGRoles", "SetLFGRoles",   -- retail's finder; not what Forever's uses
 	"UnitSetRole", "UnitGroupRolesAssigned",
 }
 local TANKROLE_EVENTS = {
-	"UNIT_AURA", "UNIT_SPELLCAST_SUCCEEDED", "LFG_ROLE_UPDATE", "LFG_UPDATE",
+	"UNIT_AURA", "UNIT_SPELLCAST_SUCCEEDED", "LFG_LIST_ROLE_UPDATE", "LFG_LIST_ACTIVE_ENTRY_UPDATE",
 	"PLAYER_ROLES_ASSIGNED", "ROLE_CHANGED_INFORM",
 }
 
@@ -1796,50 +1798,37 @@ local function rfLookup()
 	return false
 end
 
-local function lfgRoles()
-	local ok, leader, tank, healer, dps = call(GetLFGRoles)
-	if not ok then return "(GetLFGRoles " .. tostring(leader) .. ")" end
-	return string.format("leader %s, tank %s, healer %s, damage %s", show(leader), show(tank), show(healer), show(dps))
+local function lfgApi(name)
+	return type(C_LFGListRoles) == "table" and C_LFGListRoles[name] or nil
 end
 
---- Every Group Finder category the player is in, from LE_LFG_CATEGORY_* and
--- Enum.LFGCategory, whichever exist.
-local function lfgQueue()
-	if type(GetLFGMode) ~= "function" then return "(no GetLFGMode)" end
-	local categories = {}
-	for key, value in pairs(_G) do
-		if type(key) == "string" and type(value) == "number" and key:find("^LE_LFG_CATEGORY_") then
-			categories[key:sub(17)] = value
-		end
-	end
-	if type(Enum) == "table" and type(Enum.LFGCategory) == "table" then
-		for key, value in pairs(Enum.LFGCategory) do
-			if type(value) == "number" then categories[tostring(key)] = value end
-		end
-	end
-	local parts, seen = {}, {}
-	for key, value in pairs(categories) do
-		if not seen[value] then
-			seen[value] = true
-			local ok, mode, submode = pcall(GetLFGMode, value)
-			if not ok then
-				parts[#parts + 1] = key .. "=error"
-			elseif mode ~= nil then
-				parts[#parts + 1] = key .. "=" .. show(mode) .. (submode ~= nil and ("/" .. show(submode)) or "")
-			end
-		end
-	end
-	if next(categories) == nil then return "(no LFG categories found)" end
-	table.sort(parts)
-	return #parts > 0 and table.concat(parts, " ") or "not queued"
+--- The Group Finder roles, from C_LFGListRoles: what Forever's finder uses
+-- (Blizzard_GroupFinder_VanillaStyle). `getter` defaults to GetRoles.
+local function lfgRoles(getter)
+	getter = getter or "GetRoles"
+	local ok, roles = call(lfgApi(getter))
+	if not ok then return "(" .. getter .. " " .. tostring(roles) .. ")" end
+	if isSecret(roles) then return "|cffff5555<secret>|r" end
+	if type(roles) ~= "table" then return "(" .. getter .. " returned " .. show(roles) .. ")" end
+	return string.format("tank %s, healer %s, damage %s", show(roles.tank), show(roles.healer), show(roles.dps))
 end
 
---- The Dungeon Finder window's role checkboxes, to see whether the UI follows.
+--- Whether the player is listed in the Group Finder.
+local function lfgListing()
+	local ok, active = call(C_LFGList and C_LFGList.HasActiveEntryInfo)
+	if not ok then return "(HasActiveEntryInfo " .. tostring(active) .. ")" end
+	if isSecret(active) then return "|cffff5555<secret>|r" end
+	return active and "listed" or "not listed"
+end
+
+--- The finder window's own role checkboxes, to see whether the UI follows.
 local function roleBoxes()
+	local buttons = type(LFGListingFrame) == "table" and LFGListingFrame.SoloRoleButtons
+	if type(buttons) ~= "table" then return "(no LFGListingFrame.SoloRoleButtons)" end
 	local parts = {}
 	for _, role in ipairs({ "Tank", "Healer", "DPS" }) do
-		local button = _G["LFDQueueFrameRoleButton" .. role]
-		local check = type(button) == "table" and button.checkButton
+		local button = buttons[role]
+		local check = type(button) == "table" and button.CheckButton
 		if type(check) == "table" and type(check.GetChecked) == "function" then
 			local ok, value = pcall(check.GetChecked, check)
 			parts[#parts + 1] = role .. " " .. (ok and show(value) or "error")
@@ -1905,13 +1894,15 @@ local function tankRoleSurvey(record)
 	survey.lookupByName = okByName and auraText(aura) or tostring(aura)
 	out("GetAuraDataBySpellName:", survey.lookupByName)
 
-	survey.roles, survey.queue, survey.boxes = lfgRoles(), lfgQueue(), roleBoxes()
+	survey.roles, survey.savedRoles = lfgRoles(), lfgRoles("GetSavedRoles")
+	survey.listing, survey.boxes = lfgListing(), roleBoxes()
 	out("Group Finder roles:", survey.roles)
-	out("Queue:", survey.queue)
-	out("Dungeon Finder boxes:", survey.boxes)
-	local okAvail, a, b, c = call(GetAvailableRoles)
+	out("Saved roles:", survey.savedRoles)
+	out("Group Finder listing:", survey.listing)
+	out("Group Finder boxes:", survey.boxes)
+	local okAvail, a, b, c = call(UnitGetAvailableRoles, "player")
 	survey.available = okAvail and (show(a) .. ", " .. show(b) .. ", " .. show(c)) or tostring(a)
-	out("GetAvailableRoles (tank, healer, damage):", survey.available)
+	out("UnitGetAvailableRoles (tank, healer, damage):", survey.available)
 
 	out("Run this with Righteous Fury on and off, and once in combat. Then try |cffffcc00watch|r and |cffffcc00set|r.")
 end
@@ -1965,7 +1956,7 @@ local function onTankRoleEvent(_, event, ...)
 	elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
 		tankRoleLog(event == "PLAYER_REGEN_DISABLED" and "-- combat starts --" or "-- combat ends --")
 	else
-		tankRoleLog(event .. ": roles " .. lfgRoles() .. " | queue " .. lfgQueue())
+		tankRoleLog(event .. ": roles " .. lfgRoles() .. " | listing " .. lfgListing())
 	end
 end
 
@@ -1985,7 +1976,7 @@ local function tankRoleWatch()
 			if ok then registered[#registered + 1] = event end
 		end
 	end
-	for _, event in ipairs({ "LFG_ROLE_UPDATE", "LFG_UPDATE", "PLAYER_ROLES_ASSIGNED", "ROLE_CHANGED_INFORM",
+	for _, event in ipairs({ "LFG_LIST_ROLE_UPDATE", "LFG_LIST_ACTIVE_ENTRY_UPDATE", "PLAYER_ROLES_ASSIGNED", "ROLE_CHANGED_INFORM",
 		"PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do
 		if eventExists(event) then
 			tankRoleWatcher:RegisterEvent(event)
@@ -1998,26 +1989,48 @@ local function tankRoleWatch()
 end
 
 -- `set`: set Tank only, read it back, wait, read again, then put the old
--- roles back. Run it once out of a queue and once while queued.
+-- roles back. Run it once unlisted, once while listed in the Group Finder,
+-- and once in combat.
 local function tankRoleSet()
-	if type(SetLFGRoles) ~= "function" or type(GetLFGRoles) ~= "function" then
-		out("|cffff5555SetLFGRoles or GetLFGRoles is absent.|r")
+	local set, get = lfgApi("SetRoles"), lfgApi("GetRoles")
+	if type(set) ~= "function" or type(get) ~= "function" then
+		out("|cffff5555C_LFGListRoles.SetRoles or GetRoles is absent.|r")
 		return
 	end
-	local ok, leader, tank, healer, dps = pcall(GetLFGRoles)
-	if not ok or isSecret(leader) or isSecret(tank) or isSecret(healer) or isSecret(dps) then
+	local ok, roles = pcall(get)
+	if not ok or isSecret(roles) or type(roles) ~= "table"
+		or isSecret(roles.tank) or isSecret(roles.healer) or isSecret(roles.dps) then
 		out("|cffff5555Can't read the current roles|r, so they couldn't be put back. Not setting.")
 		return
 	end
+	-- A copy: the client may hand out the same table again.
+	local old = { tank = roles.tank and true or false, healer = roles.healer and true or false,
+		dps = roles.dps and true or false }
 	local blockedBefore = #blocked
-	tankRoleLog("set: before " .. lfgRoles() .. " | queue " .. lfgQueue() .. " | combat " .. yn(inCombat()))
-	local okSet, err = pcall(SetLFGRoles, leader, true, false, false)
-	tankRoleLog("SetLFGRoles(leader, tank only): " .. (okSet and "returned" or ("|cffff5555error|r " .. tostring(err))))
-	tankRoleLog("  right after: " .. lfgRoles() .. " | boxes " .. roleBoxes())
+	-- Setting what is already set would prove nothing: start from Damage.
+	if old.tank and not old.healer and not old.dps then
+		pcall(set, { tank = false, healer = false, dps = true })
+		tankRoleLog("set: already Tank only, so switched to Damage first")
+	end
+	local updates = 0
+	local listener = CreateFrame("Frame")
+	listener:SetScript("OnEvent", function() updates = updates + 1 end)
+	if eventExists("LFG_LIST_ROLE_UPDATE") then listener:RegisterEvent("LFG_LIST_ROLE_UPDATE") end
+	tankRoleLog("set: before " .. lfgRoles() .. " | boxes " .. roleBoxes() .. " | " .. lfgListing() .. " | combat " .. yn(inCombat()))
+	local okSet, result = pcall(set, { tank = true, healer = false, dps = false })
+	tankRoleLog("SetRoles(tank only): " .. (okSet and ("returned " .. show(result))
+		or ("|cffff5555error|r " .. tostring(result))))
+	tankRoleLog("  right after: " .. lfgRoles() .. " | saved " .. lfgRoles("GetSavedRoles")
+		.. " | boxes " .. roleBoxes())
+	local okLoad, errLoad = call(LFGListingFrame and LFGListingFrame.LoadSoloRoles, LFGListingFrame)
+	tankRoleLog("  after LoadSoloRoles (" .. (okLoad and "ok" or tostring(errLoad)) .. "): boxes " .. roleBoxes())
 	C_Timer.After(TANKROLE_SET_SECONDS, function()
-		tankRoleLog("  after " .. TANKROLE_SET_SECONDS .. " s: " .. lfgRoles() .. " | queue " .. lfgQueue()
-			.. " | boxes " .. roleBoxes() .. " | new blocked actions " .. (#blocked - blockedBefore))
-		local okBack, errBack = pcall(SetLFGRoles, leader, tank, healer, dps)
+		listener:UnregisterAllEvents()
+		tankRoleLog("  after " .. TANKROLE_SET_SECONDS .. " s: " .. lfgRoles() .. " | " .. lfgListing()
+			.. " | boxes " .. roleBoxes() .. " | new blocked actions " .. (#blocked - blockedBefore)
+			.. " | LFG_LIST_ROLE_UPDATE fired " .. updates .. "x")
+		local okBack, errBack = pcall(set, old)
+		call(LFGListingFrame and LFGListingFrame.LoadSoloRoles, LFGListingFrame)
 		tankRoleLog("  put back: " .. (okBack and lfgRoles() or ("|cffff5555error|r " .. tostring(errBack))))
 	end)
 end

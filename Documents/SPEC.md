@@ -322,7 +322,7 @@ addon fails to load.
 | `/dyruprobe editmode [watch]` | Can an addon take part in Edit Mode? `Enum.EditModeSystem`, `C_EditMode`, the manager frame's API and registered systems. `watch` reports Edit Mode enter/exit callbacks and shows a test overlay while Edit Mode is open |
 | `/dyruprobe enchants` | Equipped gear (§11, F-2): each slot's ID, raw item link, the link's enchant field, quality, equip location and item class, each checked for secrecy; the player's level and its secrecy; the ranged slot's existence; the events and tooltip method the feature needs; whether a sample of the enchant spell and item IDs (from Wowhead's Forever data) resolve to names. Saved to `DyrutilitiesProbeDB.enchants` |
 | `/dyruprobe castbar [watch \| move \| compare \| clear]` | The target's cast bar (§11, F-3): its frame, parent, anchors, size, scale, fields, placement methods on it and on `TargetFrame`, related globals, its pieces, what anchors to it, Edit Mode's cast bar settings. `watch`: every call that moves or sizes the bar, with its caller and the target's kind. `move`: holds the bar in a test box for two minutes, scaled and widened, as the feature does, and reports whether each cast stayed put and how often Blizzard re-placed or re-sized it. `compare`: where the bar and Target Cast Bar's Edit Mode handle are on screen (in screen pixels, so different scales compare), the offset between their centres and their size ratio, with both frames' anchors and scales. Saved to `DyrutilitiesProbeDB.castbar` |
-| `/dyruprobe tankrole [watch \| set \| clear \| buffs …]` | Righteous Fury and Group Finder roles (§11, F-4): whether vanilla's spell ID (25780) names Righteous Fury here and is known, the ID a name lookup gives, every buff on the player with its secrecy, the direct aura lookup, the Group Finder roles, queue state and Dungeon Finder checkboxes, and which aura/role APIs and events exist. `watch`: `UNIT_AURA`'s payload (added and removed auras), Righteous Fury casts, role and queue events, combat start and end. `set`: sets the roles to Tank only, reads them back at once and after 5 seconds (with queue state and blocked actions), then puts the old roles back. Saved to `DyrutilitiesProbeDB.tankrole`. `buffs [target <name or ID> \| watch \| mark <note> \| button \| clear]`: whether a missing buff can be told from a hidden one: which aura, secrecy and restriction APIs exist, every helpful aura, whether the watched buff (default Righteous Fury) is found by list, spell ID, name and a remembered instance ID, or is secret, and the context (combat, group, instance, role, resting, mounted, dead); its `watch` records these on every relevant event, through reloads; `mark` adds a note; `button` shows a click-to-cast secure button. Saved to `DyrutilitiesProbeDB.buffs` |
+| `/dyruprobe tankrole [watch \| set \| clear \| buffs …]` | Righteous Fury and Group Finder roles (§11, F-4): whether vanilla's spell ID (25780) names Righteous Fury here and is known, the ID a name lookup gives, every buff on the player with its secrecy, the direct aura lookup, the Group Finder roles (`C_LFGListRoles`, current and saved), whether the player is listed, and the finder window's checkboxes, and which aura/role APIs and events exist. `watch`: `UNIT_AURA`'s payload (added and removed auras), Righteous Fury casts, role and listing events, combat start and end. `set`: sets the roles to Tank only, reads them back at once and after 5 seconds (with listing state and blocked actions), then puts the old roles back; also whether the finder's boxes follow, before and after its own `LoadSoloRoles`, and how often `LFG_LIST_ROLE_UPDATE` fired. If already Tank only, it switches to Damage first. Saved to `DyrutilitiesProbeDB.tankrole`. `buffs [target <name or ID> \| watch \| mark <note> \| button \| clear]`: whether a missing buff can be told from a hidden one: which aura, secrecy and restriction APIs exist, every helpful aura, whether the watched buff (default Righteous Fury) is found by list, spell ID, name and a remembered instance ID, or is secret, and the context (combat, group, instance, role, resting, mounted, dead); its `watch` records these on every relevant event, through reloads; `mark` adds a note; `button` shows a click-to-cast secure button. Saved to `DyrutilitiesProbeDB.buffs` |
 | `/dyruprobe dump` | Re-print the last survey |
 
 Every new feature that leans on an unverified API adds a probe subcommand
@@ -459,21 +459,27 @@ for every kind of target.
 | F-3.9 | The handle's checkbox starts | Unticked (as F-1.7) | Claude default, to confirm |
 | F-3.10 | A protected bar in combat | Wait for combat to end. A guard only: retail's bar is not protected | Claude default, to confirm |
 
-### F-4 Tank Role (in design, 5 Dec 2026)
+### F-4 Tank Role (in development, 29 Dec 2026)
 
-No module yet. Rests on `/dyruprobe tankrole`, **not yet run in game**.
+Module: `Modules/TankRole/` (see its README). Rests on `/dyruprobe tankrole`,
+of which the survey and one `set` have been run in game.
 
 When a paladin turns on Righteous Fury, set their Group Finder roles to Tank.
 
 | # | Question | Outcome | By |
 |---|---|---|---|
-| F-4.1 | Which role | The **Group Finder roles** (`SetLFGRoles`). The party/raid role icon (`UnitSetRole`) is left alone | User |
-| F-4.2 | What the roles become | **Tank only**: Healer and Damage are unticked. The leader flag is kept | User (Tank only); Claude (leader flag), to confirm |
+| F-4.1 | Which role | The **Group Finder roles**. The party/raid role icon (`UnitSetRole`) is left alone. **Amended 29 Dec 2026:** they are set with `C_LFGListRoles.SetRoles`, not `SetLFGRoles`, which Forever's finder doesn't use (COMPAT_FINDINGS). In a group the finder shows the party role instead of these roles; the user confirmed the party role is still left alone | User |
+| F-4.2 | What the roles become | **Tank only**: Healer and Damage are unticked. (Forever's roles have no leader flag, so keeping it no longer arises) | User |
 | F-4.3 | When Righteous Fury ends | Nothing: the roles stay Tank. It never switches away from Tank | User |
-| F-4.4 | While queued | **Change the roles anyway**. What that does to the queue is for `/dyruprobe tankrole set` to show | User |
+| F-4.4 | While queued | **Change the roles anyway**. Forever has listings rather than a queue; what the change does to an active listing is for `/dyruprobe tankrole set` to show | User |
 | F-4.5 | Feedback | A short chat line each time it changes the roles | User |
 | F-4.6 | What triggers it | Righteous Fury **coming on**, not every aura update, and not logging in with it already on | Claude default, to confirm |
 | F-4.7 | Roles already Tank only | Nothing is set and nothing is printed | Claude default, to confirm |
 | F-4.8 | Other tank classes | **Not supported**: no Bear Form, no Defensive Stance. Righteous Fury only | User |
 | F-4.9 | Room for them later | Triggers are a table of class + aura (or form/stance) entries, with Righteous Fury the only one. A second class adds an entry and per-class sub-checkboxes under the feature in `/dyru`; until then there are no per-class settings | User (room to grow); Claude (shape), to confirm |
 | F-4.10 | Feature name | "Tank Role" (`Modules/TankRole/`), not named for Righteous Fury, so other classes fit later | Claude default, to confirm |
+| F-4.11 | Buffs hidden by the client (in combat) | Not guessed at: the last real reading stands, and the buff is read again when combat ends. So a Righteous Fury cast in combat may set the roles just after it | Claude default, to confirm |
+| F-4.12 | Classes other than paladin | The feature is shown greyed out, with the reason | Claude default, to confirm |
+| F-4.13 | Turning the feature on with Righteous Fury already on | Nothing, as at login (F-4.6) | Claude default, to confirm |
+| F-4.14 | Loading screens | Buff changes are ignored until 2 s after one, so a refilling buff list is not taken for the buff coming on | Claude default, to confirm |
+| F-4.15 | The finder's boxes | Blizzard's window doesn't follow an addon's change, so its own `LoadSoloRoles` is run after setting the roles (measured need, 29 Dec 2026). Nothing else in the window is touched | Claude default, to confirm |
