@@ -233,10 +233,23 @@ rest. "Assumed" is retail 12.x behaviour, not tested on Forever.
 Partly measured 5 Dec 2026 by the buff probe, then `/dyruprobe buffs` and now
 `/dyruprobe tankrole buffs` (one manual reading: in Stratholme, grouped, out of
 combat, Righteous Fury on). The rest is for `/dyruprobe tankrole` (survey with
-Righteous Fury on and off, then `watch`, then `set` out of a queue and in one)
+Righteous Fury on and off, then `watch`, then `set` unlisted, listed and in combat)
 and `/dyruprobe tankrole buffs watch` (through town, group, dungeon and combat)
 to answer.
-"Assumed" is retail 12.x behaviour, not tested on Forever.
+"Assumed" is retail 12.x behaviour, not tested on Forever, or Blizzard's own
+source where it says so.
+
+**Which role API (read from source 29 Dec 2026, not measured in game).** In
+Blizzard's UI source for 1.60.1 (71619), as mirrored on the `forever` branch of
+`Gethe/wow-ui-source`, `Blizzard_GroupFinder` (retail's Dungeon Finder, with
+`SetLFGRoles` and `LFDQueueFrame`) is excluded from Forever ("camelot").
+Forever's finder is `Blizzard_GroupFinder_VanillaStyle`, which our load-timing
+probe saw load at login. Its role boxes,
+`LFGListingFrame.SoloRoleButtons.<Tank|Healer|DPS>.CheckButton`, save through
+`C_LFGListRoles.SetRoles({ tank, healer, dps })` and redraw on
+`LFG_LIST_ROLE_UPDATE`. They show only while solo: in a group the window shows
+the party role (`UnitSetRole`) instead. The probe tested `SetLFGRoles` until
+this was found, and now tests `C_LFGListRoles`.
 
 | Question | Assumed | Observed |
 |---|---|---|
@@ -249,10 +262,13 @@ to answer.
 | A remembered `auraInstanceID` stays listed, and its removal is reported, while secret | Conflicting reports | |
 | A secure button casts the buff, in and out of combat (`tankrole buffs button`; not used by F-4) | Yes | |
 | `C_UnitAuras.GetPlayerAuraBySpellID` finds Righteous Fury | Yes | **Yes** out of combat; also by name and by instance ID |
+| `UNIT_AURA` fires for the player when Righteous Fury comes on, out of combat | Yes | **Yes** (Tank Role reacted) |
 | `UNIT_AURA` carries `addedAuras` / `removedAuraInstanceIDs`, readable | Yes | |
 | `UNIT_SPELLCAST_SUCCEEDED` gives a readable spell ID (fallback trigger) | Yes | |
-| `GetLFGRoles` / `SetLFGRoles` exist, readable | Yes | |
-| `SetLFGRoles` works from an addon without a blocked action | Yes | |
-| The roles stick (read back after 5 s) | Yes | |
-| The Dungeon Finder checkboxes follow | After `LFG_ROLE_UPDATE` | |
-| Setting roles while queued: kept, ignored, or drops the queue | Unknown | |
+| `C_LFGListRoles.GetRoles` / `SetRoles` exist, readable | Yes (source) | **Yes** (29 Dec 2026) |
+| `SetRoles` works from an addon without a blocked action, in and out of combat | Yes (no restriction documented) | **Yes** out of combat: returned true, 0 blocked actions. In combat not measured |
+| The roles stick (read back after 5 s) | Yes | **Yes**, and `GetSavedRoles` follows |
+| The finder's checkboxes follow | After `LFG_LIST_ROLE_UPDATE` (source) | **No.** Tank Role set Tank, and `GetRoles` said Tank only, but the boxes stayed on Healer. Whether the event fires is not measured. The window re-reads the roles on opening only while listed, and List Self saves the boxes (source), so stale boxes would undo the change |
+| `LFGListingFrame:LoadSoloRoles()` called by an addon puts the boxes right | Yes (source) | **Yes** (user, 29 Dec 2026) |
+| List Self still works after that, with no blocked action | Yes: `LoadSoloRoles` writes no Lua fields (source) | |
+| Setting roles while listed: kept, ignored, or drops the listing | Kept: ticking a box while listed makes the same call (source) | |

@@ -1530,6 +1530,209 @@ suite("module: target cast bar, missing bar", function()
 	_G.DyrutilitiesCharDB = savedDB
 end)
 
+local RIGHTEOUS_FURY = { name = "Righteous Fury", spellId = 25780, auraInstanceID = 7 }
+
+local function loadTankRole()
+	local real = {}
+	for _, path in ipairs(CORE) do loadFile(path)("Dyrutilities", real) end
+	loadFile("Modules/TankRole/TankRole.lua")("Dyrutilities", real)
+	for _, path in ipairs(UI) do loadFile(path)("Dyrutilities", real) end
+	stub.fire("ADDON_LOADED", "Dyrutilities")
+	return real.modules.tankrole, real
+end
+
+suite("module: tank role", function()
+	local savedDB = _G.DyrutilitiesCharDB
+	_G.DyrutilitiesCharDB = nil
+	stub.reset()
+	stub.auras, stub.aurasSecret, stub.inCombat = {}, false, false
+	stub.lfgRoles = { tank = false, healer = true, dps = true }
+
+	local mod = loadTankRole()
+	eq(mod:IsWanted(), false, "defaults to off")
+	check((mod:IsAvailable()), "available to a paladin")
+
+	local function setCalls() return stub.countCalls("SetRoles") end
+	local function buff(on)
+		stub.auras = on and { RIGHTEOUS_FURY } or {}
+		stub.fire("UNIT_AURA", "player", {})
+	end
+	-- Expect `n` role changes since the last call, then give the roles back.
+	local seen = 0
+	local function expect(n, message)
+		eq(setCalls() - seen, n, message)
+		seen = setCalls()
+		stub.lfgRoles = { tank = false, healer = true, dps = true }
+	end
+
+	buff(true)
+	expect(0, "off: Righteous Fury does nothing")
+
+	-- Turned on with the buff already up.
+	check(mod:SetWanted(true), "turning it on is accepted")
+	stub.runTimers()
+	stub.fire("UNIT_AURA", "player", {})
+	expect(0, "a buff already on does not trigger it")
+
+	buff(false)
+	expect(0, "nor does the buff ending")
+	stub.fire("UNIT_AURA", "party1", {})
+	expect(0, "nor another unit's auras")
+
+	stub.chat = {}
+	LFGListingFrame:LoadSoloRoles()
+	eq(stub.roleBoxes(), "-HD", "the finder's boxes start on the old roles")
+	buff(true)
+	eq(stub.roleBoxes(), "T--", "coming on updates the finder's boxes too")
+	local roles = stub.lfgRoles
+	check(roles.tank == true and roles.healer == false and roles.dps == false, "coming on sets Tank only")
+	check(stub.chatMatches("Group Finder role is now Tank"), "and says so")
+	expect(1, "once")
+	stub.fire("UNIT_AURA", "player", {})
+	expect(0, "and not again while it stays on")
+
+	-- Already Tank only.
+	buff(false)
+	LFGListingFrame:LoadSoloRoles()
+	stub.lfgRoles = { tank = true, healer = false, dps = false }
+	stub.chat = {}
+	buff(true)
+	eq(stub.roleBoxes(), "T--", "already Tank only: out-of-date boxes are still put right")
+	expect(0, "nothing is set")
+	check(not stub.chatMatches("Tank"), "and nothing is said")
+
+	-- The window loads on demand, so it may not exist yet.
+	local window = _G.LFGListingFrame
+	_G.LFGListingFrame = nil
+	buff(false)
+	stub.chat = {}
+	buff(true)
+	stub.runTimers()
+	check(stub.chatMatches("now Tank"), "with no finder window loaded, the roles are still set")
+	expect(1, "once")
+	_G.LFGListingFrame = window
+
+	-- Hidden auras are not missing auras.
+	stub.inCombat, stub.aurasSecret = true, true
+	stub.fire("UNIT_AURA", "player", {})
+	stub.inCombat, stub.aurasSecret = false, false
+	stub.fire("PLAYER_REGEN_ENABLED")
+	stub.runTimers()
+	expect(0, "a buff hidden during combat is not taken for one that came back")
+	buff(false)
+	stub.inCombat, stub.aurasSecret = true, true
+	buff(true)
+	expect(0, "coming on while hidden does nothing yet")
+	stub.inCombat, stub.aurasSecret = false, false
+	stub.fire("PLAYER_REGEN_ENABLED")
+	stub.runTimers()
+	expect(1, "and is acted on once combat ends")
+
+	-- With no secrecy API at all, combat itself counts as hidden.
+	local secrets = _G.C_Secrets
+	_G.C_Secrets = nil
+	buff(false)
+	stub.inCombat = true
+	buff(true)
+	expect(0, "without C_Secrets, combat is not trusted")
+	stub.inCombat = false
+	_G.C_Secrets = secrets
+	stub.fire("PLAYER_REGEN_ENABLED")
+	stub.runTimers()
+	expect(1, "and it catches up afterwards")
+
+	-- A secret unit token must not be compared.
+	stub.secretValues["secret-unit"] = true
+	stub.fire("UNIT_AURA", "secret-unit", {})
+	stub.secretValues["secret-unit"] = nil
+	expect(0, "a secret unit is ignored")
+
+	-- Zoning: the list may be empty for a moment.
+	stub.fire("PLAYER_LEAVING_WORLD")
+	buff(false)
+	stub.runTimers()
+	stub.fire("PLAYER_ENTERING_WORLD")
+	buff(false)
+	buff(true)
+	stub.runTimers()
+	expect(0, "a buff list refilling after a loading screen is not the buff coming on")
+	buff(false)
+	buff(true)
+	expect(1, "and it works again afterwards")
+
+	-- Refused by the client.
+	buff(false)
+	stub.lfgRolesRefused = true
+	stub.chat = {}
+	buff(true)
+	check(stub.chatMatches("refused"), "a refusal is reported, not claimed as done")
+	stub.lfgRolesRefused = false
+	expect(1, "after one try")
+
+	mod:SetWanted(false)
+	buff(false)
+	buff(true)
+	expect(0, "turned off, it stops")
+
+	-- A login, with the choice saved and the buff already on.
+	mod = loadTankRole()
+	stub.auras = {}
+	mod.entry.enabled = true
+	stub.fire("PLAYER_LOGIN")
+	buff(true)
+	stub.fire("PLAYER_ENTERING_WORLD")
+	stub.runTimers()
+	check(mod:IsRunning(), "it starts at login")
+	expect(0, "and logging in with the buff on does nothing")
+	mod:SetWanted(false)
+
+	stub.auras = {}
+	stub.lfgRoles = { tank = false, healer = false, dps = true }
+	stub.reset()
+	_G.DyrutilitiesCharDB = savedDB
+end)
+
+suite("module: tank role, unavailable", function()
+	local savedDB = _G.DyrutilitiesCharDB
+	_G.DyrutilitiesCharDB = nil
+	stub.class = "WARRIOR"
+	local mod = loadTankRole()
+	local available, reason = mod:IsAvailable()
+	eq(available, false, "unavailable to other classes")
+	check(reason and reason:find("paladin"), "and says why")
+	stub.class = "PALADIN"
+	local api = _G.C_LFGListRoles
+	_G.C_LFGListRoles = nil
+	available, reason = mod:IsAvailable()
+	eq(available, false, "unavailable without Group Finder roles")
+	check(reason and reason:find("Group Finder"), "and says why")
+	_G.C_LFGListRoles = api
+	_G.DyrutilitiesCharDB = savedDB
+end)
+
+suite("probe: tankrole", function()
+	local probe = SlashCmdList.DYRUTILITIESPROBE
+	stub.reset()
+	DyrutilitiesProbeDB.tankrole = nil
+	stub.lfgRoles = { tank = false, healer = true, dps = true }
+	probe("tankrole")
+	local record = DyrutilitiesProbeDB.tankrole
+	check(record.survey.apis["C_LFGListRoles.SetRoles"], "the survey finds Forever's role API")
+	eq(record.survey.roles, "tank false, healer true, damage true", "and reads the roles")
+	probe("tankrole set")
+	check(stub.lfgRoles.tank and not stub.lfgRoles.healer and not stub.lfgRoles.dps, "set makes them Tank only")
+	stub.runTimers()
+	check(not stub.lfgRoles.tank and stub.lfgRoles.healer and stub.lfgRoles.dps, "then puts them back")
+	check(#record.log >= 4, "and logs each step")
+	eq(stub.roleBoxes(), "-HD", "with the finder's boxes put back too")
+	stub.lfgRoles = { tank = true, healer = false, dps = false }
+	probe("tankrole set")
+	check(stub.chatMatches("switched to Damage first"), "already Tank only: it makes a real change to test")
+	stub.runTimers()
+	check(stub.lfgRoles.tank and not stub.lfgRoles.dps, "and still ends where it began")
+	stub.lfgRoles = { tank = false, healer = false, dps = true }
+end)
+
 suite("probe: target cast bar", function()
 	local probe = SlashCmdList.DYRUTILITIESPROBE
 	local bar = TargetFrameSpellBar

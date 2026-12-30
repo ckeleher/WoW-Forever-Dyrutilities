@@ -2,7 +2,7 @@
 ## Title: Dyrutilities
 ## Notes: A collection of small utility and quality-of-life features for WoW Forever. Every feature starts off; /dyru to choose.
 ## Author: Clayton
-## Version: 0.2.1
+## Version: 0.3.0
 ## SavedVariablesPerCharacter: DyrutilitiesCharDB
 ## X-Category: Miscellaneous
 ## X-License: MIT
@@ -25,6 +25,7 @@ Modules\EnchantFinder\EnchantData.lua
 Modules\EnchantFinder\EnchantFinder.lua
 Modules\EnchantFinder\EnchantList.lua
 Modules\TargetCastBar\TargetCastBar.lua
+Modules\TankRole\TankRole.lua
 
 UI\MainWindow.lua
 UI\SettingsStub.lua

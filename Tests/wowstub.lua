@@ -592,4 +592,51 @@ _G.C_UnitAuras = {
 }
 _G.C_Secrets = { ShouldAurasBeSecret = function() return stub.aurasSecret end }
 
+--------------------------------------------------------------------------------
+-- Class and Group Finder roles (SPEC F-4). Shapes from Blizzard's own source
+-- for 1.60.1: GetRoles returns a table, SetRoles takes one and returns success.
+--------------------------------------------------------------------------------
+stub.class = "PALADIN"
+function _G.UnitClass() return "Class", stub.class, 2 end
+stub.validEvents.UNIT_AURA = true
+stub.validEvents.PLAYER_LEAVING_WORLD = true
+stub.lfgRoles = { tank = false, healer = false, dps = true }
+stub.lfgRolesRefused = false
+_G.C_LFGListRoles = {
+	GetRoles = function()
+		local r = stub.lfgRoles
+		return { tank = r.tank, healer = r.healer, dps = r.dps }
+	end,
+	GetSavedRoles = function() return _G.C_LFGListRoles.GetRoles() end,
+	SetRoles = function(roles)
+		log("SetRoles", roles)
+		if stub.lfgRolesRefused then return false end
+		stub.lfgRoles = { tank = roles.tank, healer = roles.healer, dps = roles.dps }
+		return true
+	end,
+}
+-- The finder window. As measured in game (29 Dec 2026), its boxes do NOT follow
+-- an addon's SetRoles; LoadSoloRoles copies the real roles into them.
+local function roleBox()
+	local checked = false
+	return { CheckButton = {
+		GetChecked = function() return checked end,
+		SetChecked = function(_, value) checked = value and true or false end,
+	} }
+end
+_G.LFGListingFrame = {
+	SoloRoleButtons = { Tank = roleBox(), Healer = roleBox(), DPS = roleBox() },
+	LoadSoloRoles = function(self)
+		local roles, boxes = _G.C_LFGListRoles.GetRoles(), self.SoloRoleButtons
+		boxes.Tank.CheckButton:SetChecked(roles.tank)
+		boxes.Healer.CheckButton:SetChecked(roles.healer)
+		boxes.DPS.CheckButton:SetChecked(roles.dps)
+	end,
+}
+function stub.roleBoxes()
+	local b = _G.LFGListingFrame.SoloRoleButtons
+	return (b.Tank.CheckButton:GetChecked() and "T" or "-") .. (b.Healer.CheckButton:GetChecked() and "H" or "-")
+		.. (b.DPS.CheckButton:GetChecked() and "D" or "-")
+end
+
 return stub

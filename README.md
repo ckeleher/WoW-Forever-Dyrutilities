@@ -18,6 +18,10 @@ what changed is in the [changelog](CHANGELOG.md).
   roll prompts and Blizzard's pop-up alerts from Edit Mode.
 - [Enchant Finder](Modules/EnchantFinder/README.md): list your unenchanted gear
   and the enchants that fit it.
+- [Target Cast Bar](Modules/TargetCastBar/README.md): pin your target's cast
+  bar to one place, and set its scale and width.
+- [Tank Role](Modules/TankRole/README.md): set your Group Finder role to Tank
+  when you turn on Righteous Fury.
 
 ## Install (development)
 

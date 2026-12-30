@@ -881,6 +881,99 @@ function Compat.ItemQualityHex(quality)
 end
 
 --------------------------------------------------------------------------------
+-- The player's class and buffs (SPEC F-4, Tank Role)
+--
+-- Restricted auras are secret (COMPAT_FINDINGS, "Righteous Fury"), and the
+-- by-ID lookup then returns nothing, exactly as if the buff were missing. So
+-- "is it hidden?" is always asked first.
+--------------------------------------------------------------------------------
+
+--- The player's class token ("PALADIN"), or nil if it can't be read.
+function Compat.GetPlayerClass()
+	if type(_G.UnitClass) ~= "function" then return nil end
+	local ok, _, class = pcall(_G.UnitClass, "player")
+	if not ok or Compat.IsSecret(class) then return nil end
+	return class
+end
+
+Compat.hasPlayerAuraLookup = (type(_G.C_UnitAuras) == "table"
+	and type(_G.C_UnitAuras.GetPlayerAuraBySpellID) == "function") and true or false
+
+--- Whether this spell's aura would be hidden from us right now.
+local function auraIsHidden(spellID)
+	local secrets = _G.C_Secrets
+	if type(secrets) == "table" then
+		for _, name in ipairs({ "ShouldSpellAuraBeSecret", "ShouldAurasBeSecret" }) do
+			if type(secrets[name]) == "function" then
+				local ok, hidden = pcall(secrets[name], spellID)
+				if ok and not Compat.IsSecret(hidden) then return hidden and true or false end
+			end
+		end
+	end
+	return Compat.InCombatLockdown()
+end
+
+--- Is this buff on the player?
+-- @return boolean|nil nil when the client won't say (never "false" for hidden)
+function Compat.PlayerHasAura(spellID)
+	if not Compat.hasPlayerAuraLookup or auraIsHidden(spellID) then return nil end
+	local ok, aura = pcall(_G.C_UnitAuras.GetPlayerAuraBySpellID, spellID)
+	if not ok or Compat.IsSecret(aura) then return nil end
+	return aura ~= nil
+end
+
+--------------------------------------------------------------------------------
+-- Group Finder roles (SPEC F-4, Tank Role)
+--
+-- Forever's finder is Blizzard_GroupFinder_VanillaStyle. Its Tank / Healer /
+-- Damage boxes are C_LFGListRoles, NOT retail's GetLFGRoles / SetLFGRoles:
+-- Blizzard_GroupFinder, which uses those, is excluded from this client. Read
+-- from Blizzard's source for 1.60.1 (71619).
+--
+-- Measured 29 Dec 2026: SetRoles from an addon changes and saves the roles, but
+-- the window's boxes stay as they were. That matters beyond looks: List Self
+-- saves whatever the boxes show, undoing the change. So the boxes are reloaded
+-- after setting (RefreshGroupFinderBoxes).
+--------------------------------------------------------------------------------
+
+function Compat.HasGroupFinderRoles()
+	local api = _G.C_LFGListRoles
+	return type(api) == "table" and type(api.GetRoles) == "function" and type(api.SetRoles) == "function"
+end
+
+--- The player's own ticked roles, { tank, healer, dps }, or nil if unreadable.
+function Compat.GetGroupFinderRoles()
+	if not Compat.HasGroupFinderRoles() then return nil end
+	local ok, roles = pcall(_G.C_LFGListRoles.GetRoles)
+	if not ok or Compat.IsSecret(roles) or type(roles) ~= "table" then return nil end
+	local result = {}
+	for _, key in ipairs({ "tank", "healer", "dps" }) do
+		if Compat.IsSecret(roles[key]) then return nil end
+		result[key] = roles[key] and true or false
+	end
+	return result
+end
+
+--- Tick exactly these roles, as clicking the finder's own boxes does.
+-- @return boolean whether the client accepted them
+function Compat.SetGroupFinderRoles(tank, healer, dps)
+	if not Compat.HasGroupFinderRoles() then return false end
+	local ok, success = pcall(_G.C_LFGListRoles.SetRoles, { tank = tank, healer = healer, dps = dps })
+	return ok and not Compat.IsSecret(success) and success and true or false
+end
+
+--- Make the finder window's role boxes show the real roles, by running the
+-- window's own LoadSoloRoles. It only ticks and unticks the boxes: it stores
+-- nothing in Blizzard's tables, so it leaves no taint behind for List Self.
+-- @return boolean false if the window isn't loaded (it reads the saved roles
+-- itself when it loads)
+function Compat.RefreshGroupFinderBoxes()
+	local frame = _G.LFGListingFrame
+	if type(frame) ~= "table" or type(frame.LoadSoloRoles) ~= "function" then return false end
+	return (pcall(frame.LoadSoloRoles, frame))
+end
+
+--------------------------------------------------------------------------------
 -- Report
 --------------------------------------------------------------------------------
 
@@ -903,5 +996,7 @@ function Compat.Describe()
 		lootRollAnchor = Compat.LootRollAnchorAvailable(),
 		equippedItemLinks = type(_G.GetInventoryItemLink) == "function",
 		rangedSlot = Compat.GetInventorySlotId("RangedSlot") ~= nil,
+		playerAuraLookup = Compat.hasPlayerAuraLookup,
+		groupFinderRoles = Compat.HasGroupFinderRoles(),
 	}
 end
