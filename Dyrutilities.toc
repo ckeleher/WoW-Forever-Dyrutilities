@@ -2,7 +2,7 @@
 ## Title: Dyrutilities
 ## Notes: A collection of small utility and quality-of-life features for WoW Forever. Every feature starts off; /dyru to choose.
 ## Author: Clayton
-## Version: 0.2.0
+## Version: 0.2.1
 ## SavedVariablesPerCharacter: DyrutilitiesCharDB
 ## X-Category: Miscellaneous
 ## X-License: MIT

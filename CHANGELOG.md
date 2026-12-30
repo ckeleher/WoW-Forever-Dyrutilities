@@ -3,6 +3,13 @@
 What changed for players, newest first. Each release's notes are taken from its
 section here.
 
+## 0.2.1
+
+- **Target Cast Bar:** the cast bar now sits exactly where its Edit Mode handle
+  is, instead of up and to the right of it, and the handle matches the bar's
+  width when the target frame's size is changed in Edit Mode. If you had placed
+  the handle to make up for the gap, place it again.
+
 ## 0.2.0
 
 - **Target Cast Bar** (new, in development): pin your target's cast bar to one

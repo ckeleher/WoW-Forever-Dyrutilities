@@ -448,16 +448,17 @@ end
 --------------------------------------------------------------------------------
 -- Target cast bar (SPEC F-3, Target Cast Bar)
 --
--- UNVERIFIED on Forever: `/dyruprobe castbar` (survey, `watch`, `move`)
--- measures every assumption here. Assumed from retail 12.x: the bar is
--- TargetFrameSpellBar (also TargetFrame.spellbar), it is not protected, and
--- Blizzard re-places it (by aura rows and unit kind) through its own SetPoint.
+-- Partly measured on Forever (COMPAT_FINDINGS, "Target cast bar"): the bar is
+-- TargetFrameSpellBar, it inherits TargetFrame's scale, and something shifts
+-- its offsets WITHOUT calling SetPoint. The rest is assumed from retail 12.x;
+-- `/dyruprobe castbar` (survey, `watch`, `move`, `compare`) measures it.
 --
--- So we never wrap Blizzard's placement code. Post-hooks on the bar's OWN
--- SetPoint / SetAllPoints / SetParent / SetScale / SetWidth / SetSize see every
--- change, whoever makes it, and put ours back on top. Blizzard's latest values
--- are remembered, so stopping can hand them back. Hooks can't be removed:
--- with no layout set they only remember.
+-- We never wrap Blizzard's placement code. Post-hooks on the bar's OWN setters
+-- (CAST_BAR_HOOKS) see each change, whoever makes it, and put ours back on
+-- top. As a backstop for a setter we don't know of, the position is checked
+-- again each time the bar shows. Blizzard's latest values are remembered, so
+-- stopping can hand them back. Hooks can't be removed: with no layout set they
+-- only remember.
 --------------------------------------------------------------------------------
 
 local castBarLayout = nil     -- { anchor = frame|nil, scale = number|nil, width = number|nil }
@@ -496,9 +497,32 @@ local function readBarPoints(bar)
 	return points
 end
 
-local function rememberBlizzard(bar)
-	local points = readBarPoints(bar)
+-- Remember the bar's points as Blizzard's, leaving out ours: a SetPoint without
+-- a ClearAllPoints first leaves our CENTER in place beside Blizzard's point.
+local function rememberPoints(bar)
+	local ours = castBarLayout and castBarLayout.anchor
+	local points = {}
+	for _, p in ipairs(readBarPoints(bar)) do
+		if not ours or p[2] ~= ours then points[#points + 1] = p end
+	end
 	if #points > 0 then blizzard.points = points end
+	return #points > 0
+end
+
+-- Blizzard shifted the offsets of whatever points the bar has. If those are
+-- ours, make the same shift to the remembered ones instead.
+local function rememberOffset(bar, x, y, relative)
+	if rememberPoints(bar) or not blizzard.points then return end
+	x, y = plainNumber(x), plainNumber(y)
+	if not (x and y) then return end
+	for _, p in ipairs(blizzard.points) do
+		local px, py = plainNumber(p[4]) or 0, plainNumber(p[5]) or 0
+		p[4], p[5] = relative and px + x or x, relative and py + y or y
+	end
+end
+
+local function rememberBlizzard(bar)
+	rememberPoints(bar)
 	if not blizzard.scale then
 		local ok, scale = pcall(bar.GetScale, bar)
 		blizzard.scale = ok and plainNumber(scale) or nil
@@ -533,8 +557,11 @@ end
 local function onBarChanged(what, bar, a, b)
 	if castBarPlacing then return end
 	if what == "point" then
-		local points = readBarPoints(bar)
-		if #points > 0 then blizzard.points = points end
+		rememberPoints(bar)
+		if castBarLayout and castBarLayout.anchor then applyCastBar() end
+	elseif what == "offset" or what == "adjust" or what == "clearoffset" then
+		if what == "clearoffset" then a, b = 0, 0 end
+		rememberOffset(bar, a, b, what == "adjust")
 		if castBarLayout and castBarLayout.anchor then applyCastBar() end
 	elseif what == "scale" then
 		blizzard.scale = plainNumber(a) or blizzard.scale
@@ -550,8 +577,22 @@ end
 
 local CAST_BAR_HOOKS = {
 	SetPoint = "point", SetAllPoints = "point", SetParent = "point",
+	SetPointsOffset = "offset", AdjustPointsOffset = "adjust", ClearPointsOffset = "clearoffset",
 	SetScale = "scale", SetWidth = "width", SetSize = "size",
 }
+
+-- Whether the bar has exactly our point: CENTER on our anchor, no offset.
+local function onOurAnchor(bar, anchor)
+	local points = readBarPoints(bar)
+	local p = points[1]
+	return #points == 1 and p[1] == "CENTER" and p[2] == anchor and p[3] == "CENTER"
+		and math.abs(plainNumber(p[4]) or 0) < 0.01 and math.abs(plainNumber(p[5]) or 0) < 0.01
+end
+
+local function onBarShown(bar)
+	local anchor = castBarLayout and castBarLayout.anchor
+	if anchor and not onOurAnchor(bar, anchor) then applyCastBar() end
+end
 
 local function hookCastBar()
 	if castBarHooked then return true end
@@ -565,6 +606,7 @@ local function hookCastBar()
 			end)
 		end
 	end
+	pcall(bar.HookScript, bar, "OnShow", function(self) ns.Errors:Safe("castbar:show", onBarShown, self) end)
 	castBarWaiter = CreateFrame("Frame")
 	Compat.RegisterEvent(castBarWaiter, "PLAYER_REGEN_ENABLED")
 	castBarWaiter:SetScript("OnEvent", function()
@@ -625,6 +667,18 @@ function Compat.GetTargetCastBarDefaults()
 		height = ok and plainNumber(h) or nil
 	end
 	return blizzard.width, height, blizzard.scale
+end
+
+--- The scale the bar inherits from its parent, relative to UIParent: Edit
+-- Mode's Frame Size for the target frame. 1 if it can't be read.
+function Compat.GetTargetCastBarParentScale()
+	local bar = findCastBar()
+	if not bar then return 1 end
+	local ok, scale = pcall(function() return bar:GetParent():GetEffectiveScale() end)
+	scale = ok and plainNumber(scale)
+	local uiScale = plainNumber(_G.UIParent:GetEffectiveScale())
+	if not scale or not uiScale or scale <= 0 or uiScale <= 0 then return 1 end
+	return scale / uiScale
 end
 
 --- Put one of OUR frames where Blizzard last put the bar's centre, or under

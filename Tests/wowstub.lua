@@ -100,6 +100,13 @@ local function newRegion(kind)
 	function region:SetPoint(...) self.points[#self.points + 1] = { ... } end
 	function region:GetPoint(i) return unpack(self.points[i or 1] or {}) end
 	function region:ClearAllPoints() self.points = {} end
+	-- These move a region without any SetPoint call.
+	function region:SetPointsOffset(x, y)
+		for _, p in ipairs(self.points) do p[4], p[5] = x, y end
+	end
+	function region:AdjustPointsOffset(x, y)
+		for _, p in ipairs(self.points) do p[4], p[5] = (p[4] or 0) + x, (p[5] or 0) + y end
+	end
 	function region:SetSize(w, h) self.width, self.height = w, h end
 	function region:SetWidth(w) self.width = w end
 	function region:SetHeight(h) self.height = h end

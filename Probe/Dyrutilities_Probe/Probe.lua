@@ -49,6 +49,8 @@
 --                              with its caller and the target's kind. Again to stop
 --   /dyruprobe castbar move    hold the bar in a test box for 2 minutes, scaled
 --                              and widened; reports whether each cast stayed put
+--   /dyruprobe castbar compare where the bar and Target Cast Bar's handle are
+--                              on screen, and how far apart
 --   /dyruprobe castbar clear   empty the recorded log
 --   /dyruprobe tankrole        Righteous Fury and Group Finder roles, for the
 --                              tank role feature (SPEC F-4): the spell, the
@@ -1321,7 +1323,10 @@ end
 
 local CASTBAR_LOG_MAX = 300
 local CASTBAR_MOVE_SECONDS = 120
-local CASTBAR_HOOKED_METHODS = { "SetPoint", "SetAllPoints", "SetWidth", "SetSize", "SetScale", "SetParent" }
+local CASTBAR_HOOKED_METHODS = { "SetPoint", "SetAllPoints", "SetWidth", "SetSize", "SetScale", "SetParent",
+	"SetPointsOffset", "AdjustPointsOffset", "ClearPointsOffset" }
+local CASTBAR_MOVERS = { SetPoint = true, SetAllPoints = true, SetParent = true,
+	SetPointsOffset = true, AdjustPointsOffset = true, ClearPointsOffset = true }
 local CASTBAR_FIELDS = {
 	"unit", "showCastbar", "castBarOnSide", "isInEditMode", "look", "showTradeSkills",
 	"showShield", "iconWhenNoninterruptible", "attachedToSystem", "auraRows",
@@ -1420,7 +1425,7 @@ local function installCastBarHooks(bar)
 					castBarHooks.printed = castBarHooks.printed + 1
 					castBarLog(line, castBarHooks.printed > 40)
 				end
-				if not ours and (method == "SetPoint" or method == "SetAllPoints" or method == "SetParent") then
+				if not ours and CASTBAR_MOVERS[method] then
 					holdCastBar(bar)
 				end
 				if castBarMove and castBarMove.holding and not ours then
@@ -1635,7 +1640,61 @@ local function castBarMoveTest(bar, record)
 	end)
 end
 
-local CASTBAR_USAGE = "Usage: /dyruprobe castbar [watch | move | clear]"
+-- Where a frame is on the screen, in screen pixels (rect times effective
+-- scale), so frames of different scales compare directly.
+local function screenRect(frame)
+	if type(frame) ~= "table" or type(frame.GetRect) ~= "function" then return nil end
+	local ok, left, bottom, width, height = pcall(frame.GetRect, frame)
+	local okS, scale = pcall(frame.GetEffectiveScale, frame)
+	if not (ok and okS and type(left) == "number" and type(scale) == "number") then return nil end
+	if issecretvalue and (issecretvalue(left) or issecretvalue(scale)) then return nil end
+	local rect = { left = left * scale, bottom = bottom * scale, width = width * scale, height = height * scale }
+	rect.cx, rect.cy = rect.left + rect.width / 2, rect.bottom + rect.height / 2
+	return rect
+end
+
+local function rectText(rect)
+	if not rect then return "unreadable" end
+	return string.format("centre %.1f, %.1f  size %.1f x %.1f  left %.1f bottom %.1f",
+		rect.cx, rect.cy, rect.width, rect.height, rect.left, rect.bottom)
+end
+
+-- Compares the bar with Target Cast Bar's Edit Mode handle on screen: run with
+-- the feature on and the handle moved at least once.
+local function castBarCompare(bar, record)
+	header("Target cast bar vs its handle")
+	local result = { time = date and date("%H:%M:%S") or "?", target = targetKind() }
+	local anchor = _G.DyrutilitiesTargetCastBarAnchor
+	local uiScale = UIParent:GetEffectiveScale()
+	result.uiScale = show(uiScale)
+	result.bar = rectText(screenRect(bar))
+	result.handle = rectText(screenRect(anchor))
+	result.barPoints = pointsText(readPoints(bar))
+	result.handlePoints = anchor and pointsText(readPoints(anchor)) or "no handle frame"
+	result.barScale = ask(bar, "GetScale")
+	result.barEffectiveScale = ask(bar, "GetEffectiveScale")
+	result.barSize = ask(bar, "GetSize")
+	result.barShown = ask(bar, "IsShown")
+	result.targetFrameScale = ask(_G.TargetFrame, "GetScale")
+	result.targetFrameEffectiveScale = ask(_G.TargetFrame, "GetEffectiveScale")
+	local b, h = screenRect(bar), screenRect(anchor)
+	if b and h then
+		result.offset = string.format("%.1f, %.1f screen px (%.1f, %.1f UI units)",
+			b.cx - h.cx, b.cy - h.cy, (b.cx - h.cx) / uiScale, (b.cy - h.cy) / uiScale)
+		result.sizeRatio = string.format("%.3f x %.3f", b.width / h.width, b.height / h.height)
+	end
+	for _, key in ipairs({ "Icon", "Text", "Border", "BorderShield", "Spark" }) do
+		if type(bar[key]) == "table" then result["piece " .. key] = rectText(screenRect(bar[key])) end
+	end
+	local keys = {}
+	for key in pairs(result) do keys[#keys + 1] = key end
+	table.sort(keys)
+	for _, key in ipairs(keys) do out("  " .. key .. ":", tostring(result[key])) end
+	record.compare = result
+	out("Saved to DyrutilitiesProbeDB.castbar.compare; /reload to write it to disk.")
+end
+
+local CASTBAR_USAGE = "Usage: /dyruprobe castbar [watch | move | compare | clear]"
 
 local function castBarProbe(arg)
 	local sub = ((arg or ""):match("^(%S*)") or ""):lower()
@@ -1643,6 +1702,7 @@ local function castBarProbe(arg)
 	local bar = castBar()
 	if sub == "" then castBarSurvey(bar, record) out(CASTBAR_USAGE) return end
 	if sub == "clear" then record.log = {} out("Cast bar log emptied.") return end
+	if sub == "compare" then castBarCompare(bar, record) return end
 	if sub ~= "watch" and sub ~= "move" then
 		out("|cffff5555Unknown castbar probe '" .. sub .. "'.|r")
 		out(CASTBAR_USAGE)
@@ -2493,7 +2553,7 @@ end
 
 local function usage()
 	out("Usage: |cffffcc00/dyruprobe|r [survey | settings | compartment | globals <pattern> | ns <Name> | "
-		.. "lootframes [move] | editmode [watch] | enchants | castbar [watch | move] | tankrole [watch | set | buffs] | dump]")
+		.. "lootframes [move] | editmode [watch] | enchants | castbar [watch | move | compare] | tankrole [watch | set | buffs] | dump]")
 end
 
 SLASH_DYRUTILITIESPROBE1 = "/dyruprobe"
